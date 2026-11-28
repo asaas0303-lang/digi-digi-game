@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>DIGI DIGI — Global Offensive (5v5 & Online)</title>
+  <link rel="icon" href="data:," />
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -8700,17 +8701,22 @@
         if (typeof cacheJoystickMetrics === 'function') cacheJoystickMetrics();
       }
 
-      function requestLobbyFullscreen() {
-        const tg = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
+      function tryTgExpandAndFullscreen(tg) {
         if (!tg) return;
         try {
           if (typeof tg.expand === 'function') tg.expand();
           if (typeof tg.disableVerticalSwipes === 'function') tg.disableVerticalSwipes();
           if (typeof tg.unlockOrientation === 'function') tg.unlockOrientation();
-          if (typeof tg.requestFullscreen === 'function' && !tg.isFullscreen) {
+          const hasFsApi = typeof tg.isVersionAtLeast !== 'function' || tg.isVersionAtLeast('8.0');
+          if (hasFsApi && typeof tg.requestFullscreen === 'function' && !tg.isFullscreen) {
             tg.requestFullscreen();
           }
         } catch (e) {}
+      }
+
+      function requestLobbyFullscreen() {
+        const tg = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
+        tryTgExpandAndFullscreen(tg);
       }
       function applyLobbyLandscapeLayout() {
         if (gameRunning) return;
@@ -8822,14 +8828,7 @@
         applyLandscapeLayout();
         if (isLandscapePrefEnabled()) {
           const tg = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
-          if (tg) {
-            try {
-              if (typeof tg.expand === 'function') tg.expand();
-              if (typeof tg.disableVerticalSwipes === 'function') tg.disableVerticalSwipes();
-              if (typeof tg.unlockOrientation === 'function') tg.unlockOrientation();
-              if (typeof tg.requestFullscreen === 'function' && !tg.isFullscreen) tg.requestFullscreen();
-            } catch (e) {}
-          }
+          tryTgExpandAndFullscreen(tg);
           // Avto-burilish o'chiq bo'lganda ham Android WebView da haqiqiy tizim yonboshini majburan yoqishga urinish
           try {
             const de = document.documentElement;
