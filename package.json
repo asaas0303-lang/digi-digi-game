@@ -4,10 +4,25 @@
   "description": "DIGI DIGI Global Offensive - Browser-based 5v5 FPS game with Telegram Mini App support",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "guard": "node scripts/digi_guard.js",
+    "guard:notify": "node scripts/digi_guard.js --notify-on-fail",
+    "lint:js": "npx eslint server.js mp_engine.js tournament_engine.js mp-client.js tournament-ui.js gifts-catalog.js gifts-ui.js weekly-champion.js telegram-bridge.js sfx-engine.js",
+    "lint:html": "npx htmlhint index.html",
+    "typecheck": "npx tsc -p jsconfig.json --noEmit",
+    "prepare": "node -e \"const fs=require('fs'),cp=require('child_process');if(fs.existsSync('.git')&&fs.existsSync('node_modules/husky/bin.js'))cp.execFileSync(process.execPath,['node_modules/husky/bin.js'],{stdio:'inherit'})\""
   },
   "dependencies": {
     "express": "^4.19.2"
+  },
+  "devDependencies": {
+    "@types/three": "^0.128.0",
+    "eslint": "^9.39.5",
+    "eslint-plugin-html": "^8.2.1",
+    "globals": "^17.14.0",
+    "htmlhint": "^1.9.2",
+    "husky": "^9.1.7",
+    "stylelint": "^18.1.0",
+    "typescript": "^7.0.2"
   }
 }
-

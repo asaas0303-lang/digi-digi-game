@@ -1,0 +1,496 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const vm = require('vm');
+const { execFileSync } = require('child_process');
+
+const ROOT = path.resolve(__dirname, '..');
+const args = new Set(process.argv.slice(2));
+const IS_STAGED = args.has('--staged');
+const NOTIFY_ON_FAIL = args.has('--notify-on-fail');
+const NOTIFY_ALWAYS = args.has('--notify');
+
+const JS_FILES = [
+  'server.js',
+  'mp_engine.js',
+  'tournament_engine.js',
+  'mp-client.js',
+  'tournament-ui.js',
+  'gifts-catalog.js',
+  'gifts-ui.js',
+  'weekly-champion.js',
+  'telegram-bridge.js',
+  'sfx-engine.js',
+  'scripts/digi_guard.js'
+];
+
+const PUBLIC_SYNC_FILES = [
+  'index.html',
+  'mp-client.js',
+  'tournament-ui.js',
+  'gifts-catalog.js',
+  'gifts-ui.js',
+  'weekly-champion.js',
+  'telegram-bridge.js',
+  'sfx-engine.js'
+];
+
+function sha256File(relPath) {
+  const full = path.join(ROOT, relPath);
+  if (!fs.existsSync(full)) return null;
+  return crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+}
+
+function getStagedBlobHash(relPath) {
+  try {
+    const out = execFileSync('git', ['ls-files', '-s', '--', relPath], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe']
+    }).trim();
+    if (!out) return null;
+    const parts = out.split(/\s+/);
+    return parts[1] || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function getStagedFilesSet() {
+  try {
+    const out = execFileSync('git', ['diff', '--cached', '--name-only'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe']
+    }).trim();
+    return new Set(out ? out.split(/\r?\n/) : []);
+  } catch (_) {
+    return new Set();
+  }
+}
+
+function checkJsSyntax() {
+  const details = [];
+  let failed = false;
+  for (const rel of JS_FILES) {
+    const full = path.join(ROOT, rel);
+    if (!fs.existsSync(full)) {
+      failed = true;
+      details.push(`${rel}: fayl topilmadi`);
+      continue;
+    }
+    try {
+      execFileSync(process.execPath, ['-c', full], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+    } catch (err) {
+      failed = true;
+      const errMsg = String(err.stderr || err.message || 'Sintaksis xatosi').trim().split(/\r?\n/).slice(0, 4).join(' | ');
+      details.push(`${rel}: ${errMsg}`);
+    }
+  }
+  return {
+    name: '1. JS Sintaksis (node -c)',
+    status: failed ? 'FAIL' : 'PASS',
+    summary: failed ? `${details.length} ta faylda sintaksis xatosi` : `${JS_FILES.length} ta JS fayl toza`,
+    details
+  };
+}
+
+function checkInlineScripts(html) {
+  const scriptRe = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
+  const details = [];
+  let count = 0;
+  let failed = false;
+  let match;
+  while ((match = scriptRe.exec(html)) !== null) {
+    count++;
+    const prefixLines = html.slice(0, match.index).split(/\r?\n/).length;
+    try {
+      new vm.Script(match[1], { filename: `index.html:inline-${count} (start L${prefixLines})` });
+    } catch (err) {
+      failed = true;
+      details.push(`Inline script #${count} (L${prefixLines}): ${err.message}`);
+    }
+  }
+  if (count === 0) {
+    failed = true;
+    details.push('index.html ichida inline <script> topilmadi');
+  }
+  return {
+    name: '2. index.html Inline <script> (vm.Script)',
+    status: failed ? 'FAIL' : 'PASS',
+    summary: failed ? `${details.length} ta xato` : `${count} ta inline <script> blok toza`,
+    details
+  };
+}
+
+function checkPublicSync() {
+  const details = [];
+  let failed = false;
+  const stagedSet = IS_STAGED ? getStagedFilesSet() : new Set();
+
+  for (const rel of PUBLIC_SYNC_FILES) {
+    const pubRel = `public/${rel}`;
+    const hRoot = sha256File(rel);
+    const hPub = sha256File(pubRel);
+    if (!hRoot || !hPub || hRoot !== hPub) {
+      failed = true;
+      details.push(`${rel} != ${pubRel} (disk SHA-256 mos emas)`);
+      continue;
+    }
+    if (IS_STAGED && (stagedSet.has(rel) || stagedSet.has(pubRel))) {
+      const idxRoot = getStagedBlobHash(rel);
+      const idxPub = getStagedBlobHash(pubRel);
+      if (!idxRoot || !idxPub || idxRoot !== idxPub) {
+        failed = true;
+        details.push(`${rel} va ${pubRel} git stage (index) da bir xil emas — ikkalasini ham git add qiling`);
+      }
+    }
+  }
+  return {
+    name: '3. public/ 1:1 SHA-256 Sinxronizatsiya',
+    status: failed ? 'FAIL' : 'PASS',
+    summary: failed ? `${details.length} ta nomuvofiqlik` : `${PUBLIC_SYNC_FILES.length} ta juftlik 100% mos`,
+    details
+  };
+}
+
+function countGameViewBlur(lines) {
+  let blurInHtml = 0;
+  let inGameView = false;
+  let divDepth = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.length > 380) continue;
+    if (/id=["']gameView["']/.test(l)) {
+      inGameView = true;
+      divDepth = 0;
+    }
+    if (inGameView) {
+      divDepth += (l.match(/<div\b/gi) || []).length;
+      divDepth -= (l.match(/<\/div>/gi) || []).length;
+      const stripped = l.replace(/\/\*[\s\S]*?\*\//g, '').replace(/<!--[\s\S]*?-->/g, '');
+      if (/\bbackdrop-blur\b|backdrop-filter\s*:/i.test(stripped)) {
+        blurInHtml++;
+      }
+      if (divDepth <= 0) {
+        inGameView = false;
+      }
+    }
+  }
+
+  let blurInCss = 0;
+  const fullHtml = lines.join('\n');
+  const styleRe = /<style[^>]*>([\s\S]*?)<\/style>/gi;
+  let sm;
+  while ((sm = styleRe.exec(fullHtml)) !== null) {
+    const css = sm[1].replace(/\/\*[\s\S]*?\*\//g, '');
+    const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
+    let rm;
+    while ((rm = ruleRe.exec(css)) !== null) {
+      if (/#gameView\b/.test(rm[1]) && /backdrop-filter\s*:/i.test(rm[2])) {
+        blurInCss++;
+      }
+    }
+  }
+
+  return blurInHtml + blurInCss;
+}
+
+function checkZeroBreakageAndFps(html) {
+  const lines = html.split(/\r?\n/);
+  const details = [];
+  let failed = false;
+
+  if (lines.length < 10000) {
+    failed = true;
+    details.push(`index.html qisqargan: ${lines.length} qator (< 10000)`);
+  }
+
+  for (const key of ['fpsWeaponImg', 'swatAtlasURI', 'swatRigDataURI']) {
+    const line = lines.find(l => l.includes(key));
+    if (!line || line.length < 10000 || !line.includes('data:')) {
+      failed = true;
+      details.push(`Og'ir Base64 aktiv buzilgan yoki topilmadi: ${key}`);
+    }
+  }
+
+  const diffArgs = IS_STAGED ? ['diff', '--cached', '--unified=0'] : ['diff', '--unified=0'];
+  let longDiffCount = 0;
+  try {
+    const diffOut = execFileSync('git', diffArgs, {
+      cwd: ROOT,
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    for (const dl of diffOut.split(/\r?\n/)) {
+      if ((dl.startsWith('+') || dl.startsWith('-')) && !dl.startsWith('+++') && !dl.startsWith('---')) {
+        if (dl.slice(1).length > 380) longDiffCount++;
+      }
+    }
+  } catch (_) {}
+  if (longDiffCount > 0) {
+    failed = true;
+    details.push(`LONG_DIFF_LINES_OVER_380: ${longDiffCount} (> 0)`);
+  }
+
+  const gameViewBlur = countGameViewBlur(lines);
+  if (gameViewBlur !== 0) {
+    failed = true;
+    details.push(`BACKDROP_BLUR_IN_GAMEVIEW: ${gameViewBlur} (!== 0)`);
+  }
+
+  let pointLightCount = 0;
+  let shadowMapTrue = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.length > 380) continue;
+    const codeOnly = l.replace(/\/\/.*$/, '').replace(/\/\*[\s\S]*?\*\//g, '');
+    const plMatches = codeOnly.match(/new\s+THREE\.PointLight\b/g);
+    if (plMatches) pointLightCount += plMatches.length;
+    if (/shadowMap\.enabled\s*=\s*true\b/.test(codeOnly)) shadowMapTrue++;
+  }
+  if (pointLightCount > 5) {
+    failed = true;
+    details.push(`POINT_LIGHT_COUNT: ${pointLightCount} (> 5)`);
+  }
+  if (shadowMapTrue > 0) {
+    failed = true;
+    details.push(`shadowMap.enabled = true topildi: ${shadowMapTrue} ta`);
+  }
+
+  return {
+    name: '4. 60 FPS va Zero-Breakage Qoidalari',
+    status: failed ? 'FAIL' : 'PASS',
+    summary: failed
+      ? `${details.length} ta qoidabuzarlik`
+      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0`,
+    details
+  };
+}
+
+function checkEslint() {
+  const eslintBin = path.join(ROOT, 'node_modules', 'eslint', 'bin', 'eslint.js');
+  const targets = [...JS_FILES, 'index.html'];
+  let rawOut = '';
+  try {
+    rawOut = execFileSync(process.execPath, [eslintBin, '--format', 'json', ...targets], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+  } catch (err) {
+    if (err.stdout) {
+      rawOut = err.stdout;
+    } else {
+      return {
+        name: '5. ESLint Tekshiruvi',
+        status: 'FAIL',
+        summary: 'ESLint ishga tushmadi',
+        details: [String(err.stderr || err.message || 'Noma\'lum xato').trim()]
+      };
+    }
+  }
+
+  const results = JSON.parse(rawOut || '[]');
+  let errTotal = 0;
+  let warnTotal = 0;
+  const errLines = [];
+  const warnLines = [];
+
+  for (const r of results) {
+    const rel = path.relative(ROOT, r.filePath).replace(/\\/g, '/');
+    for (const m of r.messages || []) {
+      const lineStr = `${rel}:${m.line || 0} [${m.ruleId || 'parse'}] ${m.message}`;
+      if (m.severity === 2) {
+        errTotal++;
+        errLines.push(lineStr);
+      } else if (m.severity === 1) {
+        warnTotal++;
+        warnLines.push(lineStr);
+      }
+    }
+  }
+
+  const status = errTotal > 0 ? 'FAIL' : (warnTotal > 0 ? 'WARN' : 'PASS');
+  return {
+    name: '5. ESLint Tekshiruvi',
+    status,
+    summary: `${errTotal} ta error, ${warnTotal} ta warning`,
+    details: [...errLines, ...warnLines].slice(0, 30)
+  };
+}
+
+async function checkStylelint(html) {
+  const styleRe = /<style[^>]*>([\s\S]*?)<\/style>/gi;
+  const blocks = [];
+  let m;
+  while ((m = styleRe.exec(html)) !== null) {
+    const filtered = m[1].split(/\r?\n/).filter(l => l.length <= 380).join('\n');
+    blocks.push(filtered);
+  }
+  const cssCode = blocks.join('\n\n');
+  if (!cssCode.trim()) {
+    return {
+      name: '6. Stylelint CSS Tekshiruvi',
+      status: 'PASS',
+      summary: 'CSS bloklar topilmadi',
+      details: []
+    };
+  }
+
+  const mod = await import('stylelint');
+  const stylelint = mod.default || mod;
+  const res = await stylelint.lint({
+    code: cssCode,
+    configFile: path.join(ROOT, '.stylelintrc.json')
+  });
+
+  const warnings = (res.results && res.results[0] && res.results[0].warnings) || [];
+  const errDetails = [];
+  const warnDetails = [];
+  for (const w of warnings) {
+    const txt = `index.html <style> L${w.line || 0}: [${w.rule}] ${w.text}`;
+    if (w.severity === 'error') errDetails.push(txt);
+    else warnDetails.push(txt);
+  }
+
+  const status = (res.errored || errDetails.length > 0) ? 'FAIL' : (warnDetails.length > 0 ? 'WARN' : 'PASS');
+  return {
+    name: '6. Stylelint CSS Tekshiruvi',
+    status,
+    summary: `${errDetails.length} ta error, ${warnDetails.length} ta warning`,
+    details: [...errDetails, ...warnDetails].slice(0, 30)
+  };
+}
+
+function isBaselineHtmlHintIssue(msg) {
+  return Boolean(
+    msg &&
+    msg.rule &&
+    msg.rule.id === 'tag-pair' &&
+    String(msg.raw || '').trim() === '</div>' &&
+    msg.line >= 2020 &&
+    msg.line <= 2045
+  );
+}
+
+function checkHtmlHint(html) {
+  const { HTMLHint } = require('htmlhint');
+  const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, '.htmlhintrc'), 'utf8'));
+  const messages = HTMLHint.verify(html, cfg) || [];
+
+  let baselineUsed = 0;
+  const failDetails = [];
+  const warnDetails = [];
+
+  for (const m of messages) {
+    const ruleId = (m.rule && m.rule.id) || 'htmlhint';
+    const desc = `index.html:${m.line || 0}:${m.col || 0} [${ruleId}] ${m.message}`;
+    if (baselineUsed === 0 && isBaselineHtmlHintIssue(m)) {
+      baselineUsed++;
+      warnDetails.push(`${desc} (avvaldan mavjud baseline ogohlantirish)`);
+    } else {
+      failDetails.push(desc);
+    }
+  }
+
+  const status = failDetails.length > 0 ? 'FAIL' : (warnDetails.length > 0 ? 'WARN' : 'PASS');
+  return {
+    name: '7. HTMLHint Tekshiruvi',
+    status,
+    summary: `${failDetails.length} ta yangi xato, ${warnDetails.length} ta baseline warning`,
+    details: [...failDetails, ...warnDetails].slice(0, 30)
+  };
+}
+
+function buildMarkdownReport(results) {
+  const nowStr = new Date().toISOString();
+  const hasFail = results.some(r => r.status === 'FAIL');
+  let md = `# DIGI GUARD TEKSHIRUV HISOBOTI (${hasFail ? 'FAIL — BLOKLANDI' : 'PASS'})\n\n`;
+  md += `- **Vaqt:** ${nowStr}\n`;
+  md += `- **Rejim:** ${IS_STAGED ? 'Git Pre-Commit (--staged)' : 'Qo\'lda tekshiruv'}\n\n`;
+
+  for (const r of results) {
+    const icon = r.status === 'PASS' ? '✅' : (r.status === 'WARN' ? '⚠️' : '❌');
+    md += `## ${icon} ${r.name} — ${r.status}\n`;
+    md += `- **Xulosa:** ${r.summary}\n`;
+    for (const d of r.details) {
+      md += `  - ${d}\n`;
+    }
+    md += '\n';
+  }
+  return md;
+}
+
+function sendBotAlert(results) {
+  const sendScript = path.join(os.homedir(), '.antigravity', 'send_to_ag_bot.js');
+  if (!fs.existsSync(sendScript)) {
+    console.warn('[digi_guard] Ogohlantirish: send_to_ag_bot.js topilmadi:', sendScript);
+    return;
+  }
+  const alertPath = path.join(ROOT, 'digi_guard_alert.md');
+  const hasFail = results.some(r => r.status === 'FAIL');
+  const title = hasFail
+    ? '🚨 DIGI GUARD XATO ANIQLADI (Commit bloklandi)'
+    : '🛡️ DIGI GUARD tekshiruv hisoboti (PASS)';
+  fs.writeFileSync(alertPath, buildMarkdownReport(results), 'utf8');
+  try {
+    execFileSync(process.execPath, [sendScript, alertPath, title], {
+      cwd: ROOT,
+      stdio: 'inherit'
+    });
+  } catch (err) {
+    console.error('[digi_guard] Telegramga yuborishda xato:', err.message);
+  }
+}
+
+async function main() {
+  const htmlPath = path.join(ROOT, 'index.html');
+  const html = fs.existsSync(htmlPath) ? fs.readFileSync(htmlPath, 'utf8') : '';
+
+  const results = [
+    checkJsSyntax(),
+    checkInlineScripts(html),
+    checkPublicSync(),
+    checkZeroBreakageAndFps(html),
+    checkEslint(),
+    await checkStylelint(html),
+    checkHtmlHint(html)
+  ];
+
+  console.log('\n=== DIGI GUARD (Oltin 8-talik + 60 FPS Nazorati) ===');
+  for (const r of results) {
+    const tag = r.status === 'PASS' ? '[PASS]' : (r.status === 'WARN' ? '[WARN]' : '[FAIL]');
+    console.log(`${tag} ${r.name}: ${r.summary}`);
+    for (const d of r.details) {
+      console.log(`       -> ${d}`);
+    }
+  }
+
+  const hasFail = results.some(r => r.status === 'FAIL');
+  if ((hasFail && NOTIFY_ON_FAIL) || NOTIFY_ALWAYS) {
+    sendBotAlert(results);
+  }
+
+  if (hasFail) {
+    console.error('\n[DIGI GUARD] Xato topildi! Tuzatmaguncha commit/deploy taqiqlanadi.\n');
+    process.exit(1);
+  }
+  console.log('\n[DIGI GUARD] Barcha tekshiruvlar muvaffaqiyatli o\'tdi (Exit 0).\n');
+  process.exit(0);
+}
+
+main().catch(err => {
+  console.error('[DIGI GUARD] Kutilmagan xato:', err);
+  process.exit(1);
+});

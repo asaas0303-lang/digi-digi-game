@@ -1,0 +1,24 @@
+{
+  "rules": {
+    "color-no-invalid-hex": true,
+    "declaration-block-no-duplicate-properties": [
+      true,
+      {
+        "ignore": ["consecutive-duplicates-with-different-values"]
+      }
+    ],
+    "block-no-empty": null,
+    "property-no-unknown": [
+      true,
+      {
+        "ignoreProperties": [
+          "user-select",
+          "-webkit-user-select",
+          "-webkit-touch-callout",
+          "-webkit-backdrop-filter",
+          "-webkit-overflow-scrolling"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "commonjs",
+    "moduleResolution": "bundler",
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "lib": ["ES2022", "DOM"],
+    "types": ["three"]
+  },
+  "include": ["*.js", "scripts/digi_guard.js"],
+  "exclude": ["node_modules", "public", "data"]
+}

@@ -1,0 +1,11 @@
+{
+  "tag-pair": true,
+  "id-unique": true,
+  "attr-no-duplication": true,
+  "doctype-first": true,
+  "tagname-lowercase": false,
+  "attr-lowercase": false,
+  "attr-value-double-quotes": false,
+  "spec-char-escape": false,
+  "title-require": true
+}
