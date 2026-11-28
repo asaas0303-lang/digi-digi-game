@@ -267,12 +267,27 @@ function checkZeroBreakageAndFps(html) {
     details.push(`shadowMap.enabled = true topildi: ${shadowMapTrue} ta`);
   }
 
+  // 1-Modul qoidalari (WebGL context recovery, Software WebGL himoyasi, shartli antialias)
+  if (!/webglcontextlost/i.test(html)) {
+    failed = true;
+    details.push('index.html da webglcontextlost tiklash hodisasi topilmadi');
+  }
+  if (!/failIfMajorPerformanceCaveat/i.test(html) || !/MeshLambertMaterial/.test(html)) {
+    failed = true;
+    details.push('index.html da failIfMajorPerformanceCaveat yoki MeshLambertMaterial himoyasi topilmadi');
+  }
+  const initEngineMatch = html.match(/function\s+initThreeEngine\s*\(\)\s*\{([\s\S]*?)threeRenderer\.toneMapping\s*=/);
+  if (!initEngineMatch || /antialias\s*:\s*true\b/.test(initEngineMatch[1]) || !/antialias\s*:\s*_useAA\b/.test(initEngineMatch[1])) {
+    failed = true;
+    details.push('initThreeEngine ichida antialias qattiq true emas, antialias: _useAA bo\'lishi shart');
+  }
+
   return {
     name: '4. 60 FPS va Zero-Breakage Qoidalari',
     status: failed ? 'FAIL' : 'PASS',
     summary: failed
       ? `${details.length} ta qoidabuzarlik`
-      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0`,
+      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0, CtxLost/SW/AA: OK`,
     details
   };
 }

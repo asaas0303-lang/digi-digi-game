@@ -3615,6 +3615,12 @@
           : Math.min(0.8, 560 / Math.max(cw, ch));
         doomCanvas.width = Math.max(220, Math.round(cw * scale));
         doomCanvas.height = Math.max(200, Math.round(ch * scale));
+        if (typeof webglCanvas !== 'undefined' && webglCanvas) {
+          window._cachedWebglW = webglCanvas.clientWidth || cw;
+          window._cachedWebglH = webglCanvas.clientHeight || ch;
+        }
+        window._lastThreeVpW = 0;
+        window._lastThreeVpH = 0;
       }
       window.addEventListener('resize', () => {
         if (gameRunning) resizeGameCanvas();
@@ -6076,8 +6082,9 @@
         tDiff.wrapS = tDiff.wrapT = THREE.RepeatWrapping;
         tBump.wrapS = tBump.wrapT = THREE.RepeatWrapping;
         const maxAniso = (threeRenderer && threeRenderer.capabilities) ? Math.min(4, threeRenderer.capabilities.getMaxAnisotropy()) : 1;
-        tDiff.anisotropy = maxAniso;
-        tBump.anisotropy = maxAniso;
+        const safeAniso = (window._isSoftwareWebGL || window._mobileLowEndMode) ? 1 : Math.min(4, maxAniso);
+        tDiff.anisotropy = safeAniso;
+        tBump.anisotropy = safeAniso;
         return { map: tDiff, bumpMap: tBump };
       }
 
@@ -6157,10 +6164,11 @@
         const tRough = new THREE.CanvasTexture(cRough);
         const tBump = new THREE.CanvasTexture(cBump);
         const maxAniso = (threeRenderer && threeRenderer.capabilities) ? Math.min(4, threeRenderer.capabilities.getMaxAnisotropy()) : 1;
+        const safeAniso = (window._isSoftwareWebGL || window._mobileLowEndMode) ? 1 : Math.min(4, maxAniso);
         [tDiff, tRough, tBump].forEach(t => {
           t.wrapS = t.wrapT = THREE.RepeatWrapping;
           t.repeat.set(MAP_SIZE, MAP_SIZE);
-          t.anisotropy = maxAniso;
+          t.anisotropy = safeAniso;
         });
         return { map: tDiff, roughnessMap: tRough, bumpMap: tBump };
       }
@@ -6209,10 +6217,11 @@
         const tDiff = new THREE.CanvasTexture(cDiff);
         const tBump = new THREE.CanvasTexture(cBump);
         const maxAniso = (threeRenderer && threeRenderer.capabilities) ? Math.min(4, threeRenderer.capabilities.getMaxAnisotropy()) : 1;
+        const safeAniso = (window._isSoftwareWebGL || window._mobileLowEndMode) ? 1 : Math.min(4, maxAniso);
         [tDiff, tBump].forEach(t => {
           t.wrapS = t.wrapT = THREE.RepeatWrapping;
           t.repeat.set(MAP_SIZE, MAP_SIZE);
-          t.anisotropy = maxAniso;
+          t.anisotropy = safeAniso;
         });
         return { map: tDiff, bumpMap: tBump };
       }
@@ -6240,28 +6249,97 @@
         return new THREE.CanvasTexture(c);
       }
 
+      function probeWebGLHardwareProfile() {
+        let renStr = '';
+        let isSw = false;
+        try {
+          const probe = document.createElement('canvas');
+          probe.width = 1;
+          probe.height = 1;
+          const gl = probe.getContext('webgl', { antialias: false, stencil: false, failIfMajorPerformanceCaveat: false })
+            || probe.getContext('experimental-webgl', { antialias: false, stencil: false });
+          if (gl) {
+            const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+            renStr = dbg
+              ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '')
+              : String(gl.getParameter(gl.RENDERER) || '');
+            if (/swiftshader|llvmpipe|software|microsoft basic render|mesa offscreen|angle.*warp|subzero/i.test(renStr)) {
+              isSw = true;
+            }
+            const loseExt = gl.getExtension('WEBGL_lose_context');
+            if (loseExt) loseExt.loseContext();
+          }
+          // Chromium maxfiylik sabab renderer nomini yashirsa ham Software WebGL ni aniq tutish:
+          if (!isSw && gl) {
+            const probeStrict = document.createElement('canvas');
+            probeStrict.width = 1;
+            probeStrict.height = 1;
+            const glStrict = probeStrict.getContext('webgl', { antialias: false, stencil: false, failIfMajorPerformanceCaveat: true });
+            if (!glStrict) {
+              isSw = true;
+            } else {
+              const loseStrict = glStrict.getExtension('WEBGL_lose_context');
+              if (loseStrict) loseStrict.loseContext();
+            }
+          }
+        } catch (e) {}
+        const minDim = Math.min(window.innerWidth || 360, window.innerHeight || 640);
+        const isWeakGpuName = /adreno[^0-9]*(3\d\d|4\d\d|50\d|51\d|610)\b|mali-(400|450|t\d+|g31|g51|g52)\b|powervr/i.test(renStr);
+        const lowSpecsMobile = minDim <= 520 && (
+          (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) ||
+          (navigator.deviceMemory && navigator.deviceMemory <= 3)
+        );
+        return {
+          rendererName: renStr,
+          isSoftware: isSw,
+          isLowEndMobile: !isSw && (isWeakGpuName || lowSpecsMobile)
+        };
+      }
+
       function initThreeEngine() {
         if (threeRenderer || typeof THREE === 'undefined') return;
 
-        threeRenderer = new THREE.WebGLRenderer({ canvas: webglCanvas, antialias: true, stencil: false, powerPreference: 'high-performance' });
+        const _hw = probeWebGLHardwareProfile();
         const _minDim = Math.min(window.innerWidth || 360, window.innerHeight || 640);
         const _isPcInit = (typeof isPcDesktopEnv === 'function') ? isPcDesktopEnv() : (_minDim > 520);
-        let _isSwGpu = false;
-        try {
-          const gl = threeRenderer.getContext();
-          const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
-          const renStr = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
-          if (/swiftshader|llvmpipe|software|microsoft basic render|mesa offscreen/i.test(renStr)) {
-            _isSwGpu = true;
-          }
-        } catch (e) {}
+        const _isSwGpu = _hw.isSoftware;
+        const _isLowMob = _hw.isLowEndMobile && !_isPcInit;
+        const _useAA = !_isSwGpu && !_isLowMob;
+        window._gpuRendererName = _hw.rendererName;
         window._isSoftwareWebGL = _isSwGpu;
-        window._pcRenderScale = _isSwGpu ? 0.55 : 1.0;
-        // Mobil ekranlar 1.18x (o'zgarishsiz!), kompyuter/katta ekranda 1.0x (ortiqcha 4.6M piksel fill-rate ni yo'qotish)
-        const _maxGameDpr = _minDim <= 520 ? 1.18 : (_isPcInit || _isSwGpu ? 1.0 : 1.25);
+        window._webglAntialias = _useAA;
+        window._mobileLowEndMode = _isLowMob;
+        window._pcRenderScale = _isSwGpu ? 0.45 : 1.0;
+
+        threeRenderer = new THREE.WebGLRenderer({
+          canvas: webglCanvas,
+          antialias: _useAA,
+          alpha: false,
+          premultipliedAlpha: false,
+          stencil: false,
+          powerPreference: 'high-performance'
+        });
+        if (webglCanvas && !webglCanvas._digiCtxBound) {
+          webglCanvas._digiCtxBound = true;
+          webglCanvas.addEventListener('webglcontextlost', function(e) {
+            e.preventDefault();
+            window._webglContextLost = true;
+          }, false);
+          webglCanvas.addEventListener('webglcontextrestored', function() {
+            window._webglContextLost = false;
+            window._lastThreeVpW = 0;
+            window._lastThreeVpH = 0;
+            window._cachedWebglW = 0;
+            window._cachedWebglH = 0;
+            builtMazeRef = null;
+            if (typeof rebuildThreeMazeScene === 'function') rebuildThreeMazeScene();
+          }, false);
+        }
+        // Redmi Note 9S / normal mobil 1.18x (o'zgarishsiz!), kuchsiz mobil 0.90x, PC/SwiftShader 1.0x
+        const _maxGameDpr = _isSwGpu ? 1.0 : (_isLowMob ? 0.90 : (_minDim <= 520 ? 1.18 : (_isPcInit ? 1.0 : 1.25)));
         window._mobileAdaptiveDpr = _maxGameDpr;
         threeRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, _maxGameDpr));
-        threeRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+        threeRenderer.toneMapping = _isSwGpu ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
         threeRenderer.toneMappingExposure = 0.94;
 
         // 4-OPTIMIZATSIYA: Sahnada castShadow chiroq yo'qligi uchun ortiqcha ShadowMap pass o'chirildi (0% sifat o'zgarishi)
@@ -6298,6 +6376,23 @@
         initThreeEngine();
         if (!threeScene) return;
 
+        // Eski labirint geometriya, material va teksturalarining VRAM xotirasini tozalash (SWAT/pickup/stencil daxlsiz!)
+        if (Array.isArray(window._mazeOwnedDisposables)) {
+          for (let di = 0; di < window._mazeOwnedDisposables.length; di++) {
+            try {
+              const item = window._mazeOwnedDisposables[di];
+              if (item && typeof item.dispose === 'function') item.dispose();
+            } catch (e) {}
+          }
+        }
+        const _owned = [];
+        window._mazeOwnedDisposables = _owned;
+        const _fastSw = !!window._isSoftwareWebGL;
+        const _lowMob = !!window._mobileLowEndMode;
+        const makeMazeMat = (lambertOpts, stdOpts) => _fastSw
+          ? new THREE.MeshLambertMaterial(lambertOpts)
+          : new THREE.MeshStandardMaterial(stdOpts);
+
         // Eski devor va chiroqlarni tozalash
         const toRemove = [];
         threeScene.traverse(obj => {
@@ -6315,25 +6410,31 @@
         const crateTex = generateCrateTexture();
 
         const wallHeight = 1.82;
-        const wallMat = new THREE.MeshStandardMaterial({
-          map: brickTex.map,
-          bumpMap: brickTex.bumpMap,
-          bumpScale: 0.030,
-          roughness: 0.92,
-          metalness: 0.04
-        });
+        const wallMat = makeMazeMat(
+          { map: brickTex.map },
+          {
+            map: brickTex.map,
+            bumpMap: brickTex.bumpMap,
+            bumpScale: 0.030,
+            roughness: 0.92,
+            metalness: 0.04
+          }
+        );
 
         // 1. Nam va chiroq nurini aks ettiruvchi Tosh Pol (#1)
         const floorGeo = new THREE.PlaneGeometry(MAP_SIZE, MAP_SIZE);
-        const floorMat = new THREE.MeshStandardMaterial({
-          map: floorTex.map,
-          roughnessMap: floorTex.roughnessMap,
-          bumpMap: floorTex.bumpMap,
-          bumpScale: 0.014,
-          color: 0x9a8c7c,
-          roughness: 0.36,
-          metalness: 0.52
-        });
+        const floorMat = makeMazeMat(
+          { map: floorTex.map, color: 0x9a8c7c },
+          {
+            map: floorTex.map,
+            roughnessMap: floorTex.roughnessMap,
+            bumpMap: floorTex.bumpMap,
+            bumpScale: 0.014,
+            color: 0x9a8c7c,
+            roughness: 0.36,
+            metalness: 0.52
+          }
+        );
         const floorMesh = new THREE.Mesh(floorGeo, floorMat);
         floorMesh.rotation.x = -Math.PI / 2;
         floorMesh.position.set(MAP_SIZE / 2, 0, MAP_SIZE / 2);
@@ -6343,14 +6444,19 @@
         threeScene.add(floorMesh);
 
         // 2. To'liq Yopiq Tosh va G'isht Shift (Ochiq osmon umuman ko'rinmaydi! #1)
-        const ceilMat = new THREE.MeshStandardMaterial({
-          map: ceilTex.map,
-          bumpMap: ceilTex.bumpMap,
-          bumpScale: 0.024,
-          color: 0x5c4938,
-          roughness: 0.93,
-          metalness: 0.04
-        });
+        const ceilMat = makeMazeMat(
+          { map: ceilTex.map, color: 0x5c4938 },
+          _lowMob
+            ? { map: ceilTex.map, color: 0x5c4938, roughness: 0.93, metalness: 0.04 }
+            : {
+                map: ceilTex.map,
+                bumpMap: ceilTex.bumpMap,
+                bumpScale: 0.024,
+                color: 0x5c4938,
+                roughness: 0.93,
+                metalness: 0.04
+              }
+        );
         const ceilMesh = new THREE.Mesh(floorGeo, ceilMat);
         ceilMesh.rotation.x = Math.PI / 2;
         ceilMesh.position.set(MAP_SIZE / 2, wallHeight, MAP_SIZE / 2);
@@ -6387,28 +6493,53 @@
         for (let z = 2; z < MAP_SIZE; z += 2) {
           beamTransforms.push({ x: MAP_SIZE / 2, y: wallHeight - 0.07, z: z });
         }
-        const beamMat = new THREE.MeshStandardMaterial({
-          map: ceilTex.map,
-          color: 0x35281e,
-          roughness: 0.95,
-          metalness: 0.04
-        });
+        const beamMat = makeMazeMat(
+          { map: ceilTex.map, color: 0x35281e },
+          {
+            map: ceilTex.map,
+            color: 0x35281e,
+            roughness: 0.95,
+            metalness: 0.04
+          }
+        );
         addInstancedBatch(beamGeo, beamMat, beamTransforms);
 
         // 3. G'isht Devorlar, Devordagi Sariq Fonuslar (Lanterns) va Yog'och Qutilar / Bochkalar
         const wallGeo = new THREE.BoxGeometry(1, wallHeight, 1);
         const crateGeo = new THREE.BoxGeometry(0.42, 0.42, 0.42);
-        const crateMat = new THREE.MeshStandardMaterial({ map: crateTex, bumpMap: crateTex, bumpScale: 0.02, roughness: 0.78 });
+        const crateMat = makeMazeMat(
+          { map: crateTex },
+          _lowMob
+            ? { map: crateTex, roughness: 0.78 }
+            : { map: crateTex, bumpMap: crateTex, bumpScale: 0.02, roughness: 0.78 }
+        );
         const barrelGeo = new THREE.CylinderGeometry(0.19, 0.20, 0.56, 14);
-        const barrelMat = new THREE.MeshStandardMaterial({ color: 0x3b2314, roughness: 0.55, metalness: 0.35 });
+        const barrelMat = makeMazeMat(
+          { color: 0x3b2314 },
+          { color: 0x3b2314, roughness: 0.55, metalness: 0.35 }
+        );
 
-        const lanternFrameMat = new THREE.MeshStandardMaterial({ color: 0x18181b, metalness: 0.8, roughness: 0.3 });
+        const lanternFrameMat = makeMazeMat(
+          { color: 0x18181b },
+          { color: 0x18181b, metalness: 0.8, roughness: 0.3 }
+        );
         const lanternGlowMat = new THREE.MeshBasicMaterial({ color: 0xffcc66 });
         const lanternGlowRedMat = new THREE.MeshBasicMaterial({ color: 0xff6b3d });
         const lanternGlowBlueMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc });
         const lanternCageGeo = new THREE.CylinderGeometry(0.06, 0.05, 0.18, 6);
         const lanternBulbGeo = new THREE.SphereGeometry(0.042, 8, 8);
         const lanternCapGeo = new THREE.ConeGeometry(0.08, 0.06, 6);
+        _owned.push(
+          brickTex.map, brickTex.bumpMap,
+          floorTex.map, floorTex.roughnessMap, floorTex.bumpMap,
+          ceilTex.map, ceilTex.bumpMap,
+          crateTex,
+          wallMat, floorGeo, floorMat, ceilMat,
+          beamGeo, beamMat, wallGeo, crateGeo, crateMat,
+          barrelGeo, barrelMat, lanternFrameMat,
+          lanternGlowMat, lanternGlowRedMat, lanternGlowBlueMat,
+          lanternCageGeo, lanternBulbGeo, lanternCapGeo
+        );
 
         // CS2 / Dust2 uslubidagi mat trafaret (spray-paint) devor belgilari (keshlangan, 0% ortiqcha GPU yuki)
         if (!window._wallStencilMats) {
@@ -6573,6 +6704,7 @@
         addInstancedBatch(barrelGeo, barrelMat, barrelTransforms);
 
         const stencilGeo = new THREE.PlaneGeometry(0.56, 0.35);
+        _owned.push(stencilGeo);
         const stencilKeys = ['T', 'CT', 'A', 'B', 'MID'];
         for (let si = 0; si < stencilKeys.length; si++) {
           const sk = stencilKeys[si];
@@ -6727,8 +6859,12 @@
           }
 
           // Teksturalar: 1) Ko'k SWAT (Sherik) va 2) Qizil Jangovar Askar (Dushman — qorong'u muhitga uyg'un mat taktik ranglar!)
-          swatBlueMat = new THREE.MeshStandardMaterial({ color: 0xc2ccd8, roughness: 0.84, metalness: 0.06 });
-          swatRedMat = new THREE.MeshStandardMaterial({ color: 0xd0c2be, roughness: 0.84, metalness: 0.06 });
+          swatBlueMat = window._isSoftwareWebGL
+            ? new THREE.MeshLambertMaterial({ color: 0xc2ccd8 })
+            : new THREE.MeshStandardMaterial({ color: 0xc2ccd8, roughness: 0.84, metalness: 0.06 });
+          swatRedMat = window._isSoftwareWebGL
+            ? new THREE.MeshLambertMaterial({ color: 0xd0c2be })
+            : new THREE.MeshStandardMaterial({ color: 0xd0c2be, roughness: 0.84, metalness: 0.06 });
           swatHitMat = new THREE.MeshBasicMaterial({ color: 0xff4444 });
 
           const img = new Image();
@@ -7269,21 +7405,24 @@
         const h = doomCanvas.height;
         const halfH = Math.floor(h / 2);
 
-        if (typeof THREE !== 'undefined') {
+        if (typeof THREE !== 'undefined' && !window._webglContextLost) {
           initThreeEngine();
           if (builtMazeRef !== currentMaze) {
             rebuildThreeMazeScene();
           }
 
-          const vpW = webglCanvas.clientWidth || w;
-          const vpH = webglCanvas.clientHeight || h;
-          const isPcRes = !!window._isPcDesktop || Math.min(vpW, vpH) > 540;
+          const vpW = window._cachedWebglW || webglCanvas.clientWidth || w;
+          const vpH = window._cachedWebglH || webglCanvas.clientHeight || h;
+          if (!window._cachedWebglW && vpW > 0) window._cachedWebglW = vpW;
+          if (!window._cachedWebglH && vpH > 0) window._cachedWebglH = vpH;
+          const isPcRes = !!window._isPcDesktop || !!window._isPcPlatform || !!window._isSoftwareWebGL || Math.min(vpW, vpH) > 540;
           let targetW = vpW;
           let targetH = vpH;
           if (isPcRes && vpW > 0 && vpH > 0) {
-            const maxBaseW = window._isSoftwareWebGL ? 640 : 1280;
-            const dynScale = Math.max(0.42, Math.min(1.0, window._pcRenderScale || 1.0));
-            const capW = Math.max(480, Math.round(maxBaseW * dynScale));
+            const maxBaseW = window._isSoftwareWebGL ? 540 : 1280;
+            const dynScale = Math.max(0.36, Math.min(1.0, window._pcRenderScale || 1.0));
+            const minCapW = window._isSoftwareWebGL ? 360 : 480;
+            const capW = Math.max(minCapW, Math.round(maxBaseW * dynScale));
             if (vpW > capW) {
               const ratio = capW / vpW;
               targetW = Math.round(vpW * ratio);
@@ -8389,7 +8528,7 @@
         animFrameId = requestAnimationFrame(gameLoop);
         try {
           const rawFrameMs = now - lastFrameTime;
-          if (window._isPcDesktop && rawFrameMs > 0 && rawFrameMs < 2500) {
+          if ((window._isPcDesktop || window._isPcPlatform || window._isSoftwareWebGL) && rawFrameMs > 0 && rawFrameMs < 2500) {
             window._pcFrameMsSum = (window._pcFrameMsSum || 0) + rawFrameMs;
             window._pcFrameMsCnt = (window._pcFrameMsCnt || 0) + 1;
             if (window._pcFrameMsCnt >= 10) {
@@ -8397,8 +8536,18 @@
               window._pcFrameMsSum = 0;
               window._pcFrameMsCnt = 0;
               const curS = window._pcRenderScale || 1.0;
-              if (avgMs > 60 && curS > 0.42) {
-                window._pcRenderScale = Math.max(0.42, +(curS * 0.76).toFixed(2));
+              if (avgMs > 85 && !window._isSoftwareWebGL) {
+                window._isSoftwareWebGL = true;
+                window._pcRenderScale = 0.45;
+                window._lastThreeVpW = 0;
+                window._lastThreeVpH = 0;
+                if (threeRenderer) {
+                  threeRenderer.toneMapping = THREE.NoToneMapping;
+                  threeRenderer.setPixelRatio(1);
+                }
+                builtMazeRef = null;
+              } else if (avgMs > 50 && curS > 0.36) {
+                window._pcRenderScale = Math.max(0.36, +(curS * 0.78).toFixed(2));
                 window._lastThreeVpW = 0;
                 window._lastThreeVpH = 0;
               }
@@ -8439,9 +8588,9 @@
         const isTgDesktop = (plat === 'tdesktop' || plat === 'macos' || plat === 'web' || plat === 'weba' || plat === 'webk');
         const hasFine = !!(window.matchMedia && window.matchMedia('(pointer: fine)').matches);
         const hasCoarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-        const noTouch = (navigator.maxTouchPoints || 0) === 0;
+        window._isPcPlatform = !!(isTgDesktop || (hasFine && !hasCoarse && Math.max(vw, vh) >= 900));
         if (isTgDesktop && vw >= 760 && vh >= 480) return true;
-        if (hasFine && !hasCoarse && noTouch && Math.max(vw, vh) >= 900 && Math.min(vw, vh) >= 520) return true;
+        if (hasFine && !hasCoarse && Math.max(vw, vh) >= 900 && Math.min(vw, vh) >= 520) return true;
         return false;
       }
 
@@ -12804,7 +12953,7 @@
       function loop(now) {
         updateHudVisibility();
         const inGame = isInActiveGame();
-        if (inGame && !window._isPcDesktop) {
+        if (inGame && !window._isPcDesktop && !window._isPcPlatform && !window._isSoftwareWebGL) {
           if (!mobWinStart) mobWinStart = now;
           mobFrameCount++;
           const mobElapsed = now - mobWinStart;
@@ -12812,23 +12961,25 @@
             const fps1s = Math.round((mobFrameCount * 1000) / mobElapsed);
             mobFrameCount = 0;
             mobWinStart = now;
-            if (fps1s > 2 && fps1s < 35) {
-              lowFpsStreak++;
-              if (lowFpsStreak >= 3) {
+            if (fps1s > 2 && fps1s < 48) {
+              lowFpsStreak += (fps1s < 32 ? 2 : 1);
+              if (lowFpsStreak >= 2) {
                 lowFpsStreak = 0;
                 const r = window._mainThreeRenderer;
                 const curD = window._mobileAdaptiveDpr || 1.18;
-                if (r && curD > 0.76) {
-                  const nextD = Math.max(0.75, +(curD - 0.14).toFixed(2));
+                if (r && curD > 0.72) {
+                  const nextD = curD > 1.0 ? 0.96 : (curD > 0.85 ? 0.84 : Math.max(0.72, +(curD - 0.10).toFixed(2)));
                   window._mobileAdaptiveDpr = nextD;
                   window._mobileLowEndMode = true;
                   r.setPixelRatio(Math.min(window.devicePixelRatio || 1, nextD));
                   window._lastThreeVpW = 0;
                   window._lastThreeVpH = 0;
+                  window._cachedWebglW = 0;
+                  window._cachedWebglH = 0;
                   if (typeof resizeGameCanvas === 'function') resizeGameCanvas();
                 }
               }
-            } else if (fps1s >= 42) {
+            } else if (fps1s >= 53) {
               lowFpsStreak = 0;
             }
           }
@@ -12873,7 +13024,11 @@
           lastFpsUpdate = now;
           frameCount = 0;
         }
-        requestAnimationFrame(loop);
+        if (!inGame) {
+          setTimeout(function() { requestAnimationFrame(loop); }, 350);
+        } else {
+          requestAnimationFrame(loop);
+        }
       }
       requestAnimationFrame(loop);
 
@@ -12886,7 +13041,11 @@
         const r = window._mainThreeRenderer;
         const dc = (r && r.info && r.info.render) ? r.info.render.calls : 'N/A';
         const tris = (r && r.info && r.info.render) ? r.info.render.triangles : 'N/A';
-        const report = '[DIGI DIGI DIAGNOSTIKA] FPS:' + curFps + ' (Min:' + minFps + ') | Ping:' + curPing + 'ms (Raw:' + lastRawPing + 'ms, ' + pingSrc + ', MP:' + (window._mpLastRttMs || 0) + 'ms) | Qotish(>55ms):' + spikesOver55 + 'ta | DrawCalls:' + dc + ' | Tri:' + tris + ' | DPR:' + (window._mobileAdaptiveDpr || window.devicePixelRatio);
+        const report = '[DIGI DIGI DIAGNOSTIKA] FPS:' + curFps + ' (Min:' + minFps + ') | Ping:' + curPing +
+          'ms (Raw:' + lastRawPing + 'ms, ' + pingSrc + ', MP:' + (window._mpLastRttMs || 0) + 'ms) | Qotish(>55ms):' +
+          spikesOver55 + 'ta | DrawCalls:' + dc + ' | Tri:' + tris + ' | DPR:' + (window._mobileAdaptiveDpr || window.devicePixelRatio) +
+          ' | SW:' + (window._isSoftwareWebGL ? 1 : 0) + ' | AA:' + (window._webglAntialias ? 1 : 0) +
+          ' | Scale:' + (window._pcRenderScale || 1);
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(report).catch(function(){});
         }
