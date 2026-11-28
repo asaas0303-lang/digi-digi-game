@@ -282,12 +282,30 @@ function checkZeroBreakageAndFps(html) {
     details.push('initThreeEngine ichida antialias qattiq true emas, antialias: _useAA bo\'lishi shart');
   }
 
+  // 2-Modul qoidalari (VRAM tozalash, chiroq keshi, M67 himoyasi, tekstura keshi)
+  if (!/_owned\.push\([^)]*\bdustGeo\b/.test(html)) {
+    failed = true;
+    details.push('index.html da dustGeo _owned ichida topilmadi (VRAM sizishi xavfi)');
+  }
+  if (!/\b_lanternTopIdx\b/.test(html)) {
+    failed = true;
+    details.push('index.html da _lanternTopIdx keshlangan chiroq saralashi topilmadi');
+  }
+  if (!/!_m67Assets\.bodyGeo\b/.test(html)) {
+    failed = true;
+    details.push('index.html da !_m67Assets.bodyGeo himoyasi topilmadi');
+  }
+  if (!/\b_cachedMazeTextures\b/.test(html)) {
+    failed = true;
+    details.push('index.html da _cachedMazeTextures tekstura keshi topilmadi');
+  }
+
   return {
     name: '4. 60 FPS va Zero-Breakage Qoidalari',
     status: failed ? 'FAIL' : 'PASS',
     summary: failed
       ? `${details.length} ta qoidabuzarlik`
-      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0, CtxLost/SW/AA: OK`,
+      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0, Mod1/2: OK`,
     details
   };
 }
