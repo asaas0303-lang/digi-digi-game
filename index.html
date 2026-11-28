@@ -3610,7 +3610,9 @@
         if (!viewport) return;
         const cw = viewport.clientWidth || window.innerWidth || 360;
         const ch = viewport.clientHeight || window.innerHeight || 640;
-        const scale = Math.min(0.8, 560 / Math.max(cw, ch));
+        const scale = window._mobileLowEndMode
+          ? Math.min(0.60, 420 / Math.max(cw, ch))
+          : Math.min(0.8, 560 / Math.max(cw, ch));
         doomCanvas.width = Math.max(220, Math.round(cw * scale));
         doomCanvas.height = Math.max(200, Math.round(ch * scale));
       }
@@ -6257,6 +6259,7 @@
         window._pcRenderScale = _isSwGpu ? 0.55 : 1.0;
         // Mobil ekranlar 1.18x (o'zgarishsiz!), kompyuter/katta ekranda 1.0x (ortiqcha 4.6M piksel fill-rate ni yo'qotish)
         const _maxGameDpr = _minDim <= 520 ? 1.18 : (_isPcInit || _isSwGpu ? 1.0 : 1.25);
+        window._mobileAdaptiveDpr = _maxGameDpr;
         threeRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, _maxGameDpr));
         threeRenderer.toneMapping = THREE.ACESFilmicToneMapping;
         threeRenderer.toneMappingExposure = 0.94;
@@ -12490,7 +12493,7 @@
       });
     })();
 
-    // CS2 uslubidagi JONLI PING + FPS + MS + GPU DIAGNOSTIKA HUD
+    // CS2 uslubidagi JONLI PING (Inline Web Worker) + FPS + MS + GPU DIAGNOSTIKA HUD + Mobil Avto-Adaptiv DPR
     (function startBuiltInNetGraph() {
       if (window._netGraphRunning) return;
       window._netGraphRunning = true;
@@ -12507,15 +12510,6 @@
 
       // Standart holatda O'CHIQ (false) bo'ladi, faqat foydalanuvchi yoqsa '1' saqlanadi
       let isEnabled = localStorage.getItem('digi_show_netgraph') === '1';
-      if (toggleEl) {
-        toggleEl.checked = isEnabled;
-        toggleEl.addEventListener('change', function() {
-          isEnabled = !!toggleEl.checked;
-          localStorage.setItem('digi_show_netgraph', isEnabled ? '1' : '0');
-          updateHudVisibility();
-          if (isEnabled && isInActiveGame()) pingCheck();
-        });
-      }
 
       function isInActiveGame() {
         if (!gameViewEl) return false;
@@ -12523,6 +12517,267 @@
       }
 
       function positionBelowVitalBar() {
+      }
+
+      let frameCount = 0;
+      let lastFpsUpdate = performance.now();
+      let lastFrameTime = performance.now();
+      let maxSpike = 0;
+      let curFps = 60;
+      let minFps = 60;
+      let curPing = 0;
+      let lastRawPing = 0;
+      let pingSrc = 'worker';
+      let spikesOver55 = 0;
+      let mobFrameCount = 0;
+      let mobWinStart = 0;
+      let lowFpsStreak = 0;
+
+      let _pingWarmedUp = false;
+      let _pingInFlight = false;
+      const _pingSamples = [];
+
+      function applyPingSample(netMs, rawMs, src) {
+        const ms = Math.max(1, Math.round(netMs));
+        lastRawPing = Math.max(1, Math.round(rawMs != null ? rawMs : ms));
+        pingSrc = src || 'worker';
+        _pingSamples.push(ms);
+        if (_pingSamples.length > 3) _pingSamples.shift();
+        const sorted = typeof _pingSamples.toSorted === 'function'
+          ? _pingSamples.toSorted(function(a, b) { return a - b; })
+          : _pingSamples.slice().sort(function(a, b) { return a - b; });
+        curPing = sorted[Math.floor(sorted.length / 2)];
+        elPing.textContent = curPing + 'ms';
+        elPing.className = curPing < 90 ? 'font-bold text-emerald-400' : (curPing < 180 ? 'font-bold text-amber-400' : 'font-bold text-red-400');
+      }
+
+      function markPingError() {
+        elPing.textContent = '--ms';
+        elPing.className = 'font-bold text-red-400';
+      }
+
+      async function fetchWithAbortLow(reqUrl, timeoutMs) {
+        const opts = { cache: 'no-store', priority: 'low' };
+        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+          opts.signal = AbortSignal.timeout(timeoutMs);
+          return fetch(reqUrl, opts);
+        }
+        if (typeof AbortController !== 'undefined') {
+          const ctrl = new AbortController();
+          const tId = setTimeout(function() { ctrl.abort(); }, timeoutMs);
+          opts.signal = ctrl.signal;
+          try { return await fetch(reqUrl, opts); } finally { clearTimeout(tId); }
+        }
+        return fetch(reqUrl, opts);
+      }
+
+      async function pingCheckFallback() {
+        if (!isEnabled || !isInActiveGame() || document.hidden || _pingInFlight) return;
+        _pingInFlight = true;
+        try {
+          const baseUrl = window.location.origin + '/api/tg/ping';
+          if (!_pingWarmedUp) {
+            _pingWarmedUp = true;
+            await fetchWithAbortLow(baseUrl + '?t=' + Date.now(), 4000).catch(function() {});
+            if (!isEnabled || !isInActiveGame()) return;
+          }
+          const reqUrl = baseUrl + '?t=' + Date.now();
+          const t0 = performance.now();
+          const res = await fetchWithAbortLow(reqUrl, 4000);
+          const t1 = performance.now();
+          if (res.ok) {
+            const wallMs = t1 - t0;
+            let netMs = wallMs;
+            try {
+              if (typeof performance.getEntriesByName === 'function') {
+                const entries = performance.getEntriesByName(reqUrl);
+                const e = entries && entries.length ? entries[entries.length - 1] : null;
+                if (e) {
+                  if (e.responseStart > 0 && e.requestStart > 0) {
+                    const rtt = e.responseStart - e.requestStart;
+                    if (rtt >= 1 && rtt <= wallMs + 5) netMs = rtt;
+                  } else if (e.responseEnd > 0 && e.fetchStart > 0) {
+                    const tot = e.responseEnd - e.fetchStart;
+                    if (tot >= 1 && tot <= wallMs + 5) netMs = tot;
+                  }
+                }
+              }
+              if (typeof performance.clearResourceTimings === 'function') {
+                performance.clearResourceTimings();
+              }
+            } catch (_) {}
+            applyPingSample(netMs, wallMs, 'main');
+          } else {
+            markPingError();
+          }
+        } catch (e) {
+          markPingError();
+        } finally {
+          _pingInFlight = false;
+        }
+      }
+
+      let pingWorker = null;
+      let useFallback = false;
+      let workerStarted = false;
+      let fallbackTimer = null;
+
+      function ensureFallbackTimer() {
+        if (!fallbackTimer) {
+          fallbackTimer = setInterval(pingCheckFallback, 2500);
+        }
+      }
+
+      function initPingWorker() {
+        if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') {
+          useFallback = true;
+          ensureFallbackTimer();
+          return;
+        }
+        try {
+          const workerSrc = [
+            "let cfgUrl = '';",
+            "let intervalMs = 2500;",
+            "let running = false;",
+            "let warmedUp = false;",
+            "let inFlight = false;",
+            "let timer = null;",
+            "async function fetchPing(reqUrl, timeoutMs) {",
+            "  const opts = { cache: 'no-store', priority: 'low' };",
+            "  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {",
+            "    opts.signal = AbortSignal.timeout(timeoutMs);",
+            "    return fetch(reqUrl, opts);",
+            "  }",
+            "  if (typeof AbortController !== 'undefined') {",
+            "    const ctrl = new AbortController();",
+            "    const tId = setTimeout(function() { ctrl.abort(); }, timeoutMs);",
+            "    opts.signal = ctrl.signal;",
+            "    try { return await fetch(reqUrl, opts); } finally { clearTimeout(tId); }",
+            "  }",
+            "  return fetch(reqUrl, opts);",
+            "}",
+            "async function tick() {",
+            "  if (!running || !cfgUrl || inFlight) return;",
+            "  inFlight = true;",
+            "  try {",
+            "    if (!warmedUp) {",
+            "      warmedUp = true;",
+            "      await fetchPing(cfgUrl + '?t=' + Date.now(), 4000).catch(function() {});",
+            "      if (!running) return;",
+            "    }",
+            "    const reqUrl = cfgUrl + '?t=' + Date.now();",
+            "    const t0 = performance.now();",
+            "    const res = await fetchPing(reqUrl, 4000);",
+            "    const t1 = performance.now();",
+            "    if (!running) return;",
+            "    if (res && res.ok) {",
+            "      const wallMs = t1 - t0;",
+            "      let netMs = wallMs;",
+            "      try {",
+            "        if (typeof performance.getEntriesByName === 'function') {",
+            "          const entries = performance.getEntriesByName(reqUrl);",
+            "          const e = entries && entries.length ? entries[entries.length - 1] : null;",
+            "          if (e) {",
+            "            if (e.responseStart > 0 && e.requestStart > 0) {",
+            "              const rtt = e.responseStart - e.requestStart;",
+            "              if (rtt >= 1 && rtt <= wallMs + 5) netMs = rtt;",
+            "            } else if (e.responseEnd > 0 && e.fetchStart > 0) {",
+            "              const tot = e.responseEnd - e.fetchStart;",
+            "              if (tot >= 1 && tot <= wallMs + 5) netMs = tot;",
+            "            }",
+            "          }",
+            "        }",
+            "        if (typeof performance.clearResourceTimings === 'function') {",
+            "          performance.clearResourceTimings();",
+            "        }",
+            "      } catch (_) {}",
+            "      self.postMessage({ type: 'ping', ms: Math.round(netMs), rawMs: Math.round(wallMs) });",
+            "    } else {",
+            "      self.postMessage({ type: 'err' });",
+            "    }",
+            "  } catch (_) {",
+            "    if (running) self.postMessage({ type: 'err' });",
+            "  } finally {",
+            "    inFlight = false;",
+            "  }",
+            "}",
+            "self.onmessage = function(ev) {",
+            "  const d = ev && ev.data;",
+            "  if (!d) return;",
+            "  if (d.type === 'config') {",
+            "    if (d.url) cfgUrl = d.url;",
+            "    if (d.intervalMs) intervalMs = d.intervalMs;",
+            "  } else if (d.type === 'start') {",
+            "    if (running) return;",
+            "    running = true;",
+            "    if (timer) clearInterval(timer);",
+            "    tick();",
+            "    timer = setInterval(tick, intervalMs);",
+            "  } else if (d.type === 'stop') {",
+            "    running = false;",
+            "    if (timer) { clearInterval(timer); timer = null; }",
+            "  }",
+            "};"
+          ].join('\n');
+          const blob = new Blob([workerSrc], { type: 'application/javascript' });
+          const blobUrl = URL.createObjectURL(blob);
+          pingWorker = new Worker(blobUrl);
+          setTimeout(function() { try { URL.revokeObjectURL(blobUrl); } catch (_) {} }, 5000);
+          pingWorker.onmessage = function(ev) {
+            const d = ev && ev.data;
+            if (!d) return;
+            if (d.type === 'ping') {
+              if (isEnabled && isInActiveGame()) applyPingSample(d.ms, d.rawMs, 'worker');
+            } else if (d.type === 'err') {
+              if (isEnabled && isInActiveGame()) markPingError();
+            }
+          };
+          pingWorker.onerror = function() {
+            try { if (pingWorker) pingWorker.terminate(); } catch (_) {}
+            pingWorker = null;
+            workerStarted = false;
+            useFallback = true;
+            ensureFallbackTimer();
+            if (isEnabled && isInActiveGame()) pingCheckFallback();
+          };
+          pingWorker.postMessage({
+            type: 'config',
+            url: window.location.origin + '/api/tg/ping',
+            intervalMs: 2500
+          });
+        } catch (_) {
+          pingWorker = null;
+          useFallback = true;
+          ensureFallbackTimer();
+        }
+      }
+
+      initPingWorker();
+
+      function syncWorkerState() {
+        const shouldRun = isEnabled && isInActiveGame() && !document.hidden;
+        if (pingWorker && !useFallback) {
+          if (shouldRun && !workerStarted) {
+            workerStarted = true;
+            pingWorker.postMessage({ type: 'start' });
+          } else if (!shouldRun && workerStarted) {
+            workerStarted = false;
+            pingWorker.postMessage({ type: 'stop' });
+          }
+        } else if (shouldRun) {
+          ensureFallbackTimer();
+          pingCheckFallback();
+        }
+      }
+
+      if (toggleEl) {
+        toggleEl.checked = isEnabled;
+        toggleEl.addEventListener('change', function() {
+          isEnabled = !!toggleEl.checked;
+          localStorage.setItem('digi_show_netgraph', isEnabled ? '1' : '0');
+          updateHudVisibility();
+          syncWorkerState();
+        });
       }
 
       let wasVisible = false;
@@ -12533,29 +12788,57 @@
             hud.classList.remove('hidden');
             hud.classList.add('flex');
             positionBelowVitalBar();
-            pingCheck();
             wasVisible = true;
+            syncWorkerState();
           }
         } else if (wasVisible) {
           hud.classList.add('hidden');
           hud.classList.remove('flex');
           wasVisible = false;
+          syncWorkerState();
         }
       }
       window.addEventListener('resize', positionBelowVitalBar);
-
-      let frameCount = 0;
-      let lastFpsUpdate = performance.now();
-      let lastFrameTime = performance.now();
-      let maxSpike = 0;
-      let curFps = 60;
-      let minFps = 60;
-      let curPing = 0;
-      let spikesOver55 = 0;
+      document.addEventListener('visibilitychange', syncWorkerState);
 
       function loop(now) {
         updateHudVisibility();
-        if (isEnabled && isInActiveGame()) {
+        const inGame = isInActiveGame();
+        if (inGame && !window._isPcDesktop) {
+          if (!mobWinStart) mobWinStart = now;
+          mobFrameCount++;
+          const mobElapsed = now - mobWinStart;
+          if (mobElapsed >= 1000) {
+            const fps1s = Math.round((mobFrameCount * 1000) / mobElapsed);
+            mobFrameCount = 0;
+            mobWinStart = now;
+            if (fps1s > 2 && fps1s < 35) {
+              lowFpsStreak++;
+              if (lowFpsStreak >= 3) {
+                lowFpsStreak = 0;
+                const r = window._mainThreeRenderer;
+                const curD = window._mobileAdaptiveDpr || 1.18;
+                if (r && curD > 0.76) {
+                  const nextD = Math.max(0.75, +(curD - 0.14).toFixed(2));
+                  window._mobileAdaptiveDpr = nextD;
+                  window._mobileLowEndMode = true;
+                  r.setPixelRatio(Math.min(window.devicePixelRatio || 1, nextD));
+                  window._lastThreeVpW = 0;
+                  window._lastThreeVpH = 0;
+                  if (typeof resizeGameCanvas === 'function') resizeGameCanvas();
+                }
+              }
+            } else if (fps1s >= 42) {
+              lowFpsStreak = 0;
+            }
+          }
+        } else {
+          mobFrameCount = 0;
+          mobWinStart = 0;
+          lowFpsStreak = 0;
+        }
+
+        if (isEnabled && inGame) {
           frameCount++;
           const dt = now - lastFrameTime;
           lastFrameTime = now;
@@ -12594,43 +12877,6 @@
       }
       requestAnimationFrame(loop);
 
-      let _pingWarmedUp = false;
-      let _pingInFlight = false;
-      const _pingSamples = [];
-
-      function applyPingSample(rawMs) {
-        const ms = Math.max(1, Math.round(rawMs));
-        _pingSamples.push(ms);
-        if (_pingSamples.length > 3) _pingSamples.shift();
-        const sorted = _pingSamples.slice().sort(function(a, b) { return a - b; });
-        curPing = sorted[Math.floor(sorted.length / 2)];
-        elPing.textContent = curPing + 'ms';
-        elPing.className = curPing < 90 ? 'font-bold text-emerald-400' : (curPing < 180 ? 'font-bold text-amber-400' : 'font-bold text-red-400');
-      }
-
-      async function pingCheck() {
-        if (!isEnabled || !isInActiveGame() || _pingInFlight) return;
-        _pingInFlight = true;
-        try {
-          if (!_pingWarmedUp) {
-            _pingWarmedUp = true;
-            await fetch('/api/tg/ping?t=' + Date.now(), { cache: 'no-store' });
-          }
-          const t0 = performance.now();
-          const res = await fetch('/api/tg/ping?t=' + Date.now(), { cache: 'no-store' });
-          const t1 = performance.now();
-          if (res.ok) {
-            applyPingSample(t1 - t0);
-          }
-        } catch (e) {
-          elPing.textContent = '--ms';
-          elPing.className = 'font-bold text-red-400';
-        } finally {
-          _pingInFlight = false;
-        }
-      }
-      setInterval(pingCheck, 3000);
-
       ['touchstart', 'pointerdown', 'mousedown'].forEach(function(evtName) {
         hud.addEventListener(evtName, function(e) { e.stopPropagation(); });
       });
@@ -12640,7 +12886,7 @@
         const r = window._mainThreeRenderer;
         const dc = (r && r.info && r.info.render) ? r.info.render.calls : 'N/A';
         const tris = (r && r.info && r.info.render) ? r.info.render.triangles : 'N/A';
-        const report = '[DIGI DIGI DIAGNOSTIKA] FPS:' + curFps + ' (Min:' + minFps + ') | Ping:' + curPing + 'ms | Qotish(>55ms):' + spikesOver55 + 'ta | DrawCalls:' + dc + ' | Tri:' + tris + ' | DPR:' + window.devicePixelRatio;
+        const report = '[DIGI DIGI DIAGNOSTIKA] FPS:' + curFps + ' (Min:' + minFps + ') | Ping:' + curPing + 'ms (Raw:' + lastRawPing + 'ms, ' + pingSrc + ', MP:' + (window._mpLastRttMs || 0) + 'ms) | Qotish(>55ms):' + spikesOver55 + 'ta | DrawCalls:' + dc + ' | Tri:' + tris + ' | DPR:' + (window._mobileAdaptiveDpr || window.devicePixelRatio);
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(report).catch(function(){});
         }
@@ -12660,7 +12906,7 @@
   <script src="/telegram-bridge.js?v=20261124_11"></script>
   <script src="/gifts-ui.js?v=20261124_11"></script>
   <script src="/weekly-champion.js?v=20261124_13"></script>
-  <script src="/mp-client.js?v=20261128_3"></script>
+  <script src="/mp-client.js?v=20261129_1"></script>
   <script src="/sfx-engine.js"></script>
   <script src="/tournament-ui.js?v=20261128_3"></script>
 </body>

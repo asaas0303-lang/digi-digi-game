@@ -18,6 +18,22 @@
   let _manualLeave = false;
   let _hooks = null;
 
+  function fetchWithTimeout(url, options, timeoutMs) {
+    const ms = timeoutMs || 4000;
+    const opts = options ? Object.assign({}, options) : {};
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+      opts.signal = AbortSignal.timeout(ms);
+      return fetch(url, opts);
+    }
+    if (typeof AbortController !== "undefined") {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), ms);
+      opts.signal = ctrl.signal;
+      return fetch(url, opts).finally(() => clearTimeout(timer));
+    }
+    return fetch(url, opts);
+  }
+
   function escHtml(s) {
     return String(s || "")
       .replace(/&/g, "&amp;")
@@ -211,7 +227,7 @@
     pollInFlight = true;
     try {
       const url = `/api/mp/poll?code=${encodeURIComponent(code)}&playerId=${encodeURIComponent(me.id)}&since=${lastEventSeq}&t=${Date.now()}`;
-      const res = await fetch(url, { cache: "no-store" });
+      const res = await fetchWithTimeout(url, { cache: "no-store" }, 4000);
       if (res.status === 404) {
         stopSyncLoop();
         currentRoom = null;
@@ -777,11 +793,13 @@
     sendState: (x, y, a, mv, wp) => {
       if (!currentRoom || currentRoom.status !== "playing") return;
       const now = performance.now();
-      if (_stateInFlight || now - _lastStateSentAt < 60) return;
+      const minStep = (window._mobileLowEndMode || (window._mpLastRttMs || 0) > 200) ? 95 : 60;
+      if (_stateInFlight || now - _lastStateSentAt < minStep) return;
       _lastStateSentAt = now;
       _stateInFlight = true;
+      const sendT0 = performance.now();
       const me = getPlayerIdentity();
-      fetch("/api/mp/state", {
+      fetchWithTimeout("/api/mp/state", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         cache: "no-store",
@@ -795,8 +813,11 @@
           wp: wp || 0,
           since: lastEventSeq
         })
+      }, 3500)
+      .then(r => {
+        window._mpLastRttMs = Math.max(1, Math.round(performance.now() - sendT0));
+        return r.ok ? r.json() : null;
       })
-      .then(r => r.ok ? r.json() : null)
       .then(data => {
         if (data && data.ok) applySyncPayload(data);
       })
