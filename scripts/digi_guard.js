@@ -399,10 +399,10 @@ function checkZeroBreakageAndFps(html) {
     failed = true;
     details.push('fireWeapon() ichida otishdagi shell_drop olib tashlanishi shart');
   }
-  if (!/ak47\.mp3\?v=2/.test(sfxCode) || !/headshot\.mp3/.test(sfxCode) ||
+  if (!/ak47\.mp3\?v=3/.test(sfxCode) || !/headshot\.mp3/.test(sfxCode) ||
       /(?:m4a1|shotgun|usps)\.mp3/.test(sfxCode)) {
     failed = true;
-    details.push('sfx-engine.js da faqat ak47.mp3?v=2 va headshot.mp3 ruxsat etilgan');
+    details.push('sfx-engine.js da faqat ak47.mp3?v=3 va headshot.mp3 ruxsat etilgan');
   }
 
   return {
