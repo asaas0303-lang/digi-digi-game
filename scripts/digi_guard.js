@@ -339,12 +339,26 @@ function checkZeroBreakageAndFps(html) {
     details.push('fireWeapon da player.health <= 0 himoyasi va _muzzleLightTimer topilmadi');
   }
 
+  // 5-Modul qoidalari (_cachedLosMap, _tmpColOut, _lowHpBannerEl, _proxAlertEl)
+  if (!/\b_cachedLosMap\b/.test(html)) {
+    failed = true;
+    details.push('index.html da _cachedLosMap (bot-to-bot LOS keshi) topilmadi');
+  }
+  if (!/\b_tmpColOut\b/.test(html)) {
+    failed = true;
+    details.push('index.html da _tmpColOut (0-alloc kolliziya keshi) topilmadi');
+  }
+  if (!/\b_lowHpBannerEl\b/.test(html) || !/\b_proxAlertEl\b/.test(html)) {
+    failed = true;
+    details.push('index.html da _lowHpBannerEl yoki _proxAlertEl DOM keshi topilmadi');
+  }
+
   return {
     name: '4. 60 FPS va Zero-Breakage Qoidalari',
     status: failed ? 'FAIL' : 'PASS',
     summary: failed
       ? `${details.length} ta qoidabuzarlik`
-      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4: OK`,
+      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4/5: OK`,
     details
   };
 }
