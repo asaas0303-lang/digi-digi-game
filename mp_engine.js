@@ -6,10 +6,10 @@ const MAP_SIZE = 16;
 const ROOM_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 const TOUR_WEAPON_SPECS = {
-  0: { minIntervalMs: 75,  maxDmg: 42,  maxHsDmg: 112 }, // M4A1-S
-  1: { minIntervalMs: 85,  maxDmg: 48,  maxHsDmg: 128 }, // AK-47
-  2: { minIntervalMs: 380, maxDmg: 105, maxHsDmg: 135 }, // XM1014 Shotgun
-  3: { minIntervalMs: 120, maxDmg: 40,  maxHsDmg: 102 }  // USP-S
+  0: { minIntervalMs: 95, maxDmg: 48, maxHsDmg: 132 }, // AK-47 (yagona qurol)
+  1: { minIntervalMs: 95, maxDmg: 48, maxHsDmg: 132 },
+  2: { minIntervalMs: 95, maxDmg: 48, maxHsDmg: 132 },
+  3: { minIntervalMs: 95, maxDmg: 48, maxHsDmg: 132 }
 };
 
 const RED_SPAWNS = [
@@ -607,7 +607,6 @@ function initMultiplayer(app) {
 
   // 8) SSE Jonli Oqim (Server -> Client real-time updates)
   app.get("/api/mp/stream", (req, res) => {
-    console.log("[MP] /api/mp/stream hit query:", req.query);
     const code = cleanCode(req.query.code);
     const pid = cleanId(req.query.playerId);
     const room = rooms.get(code);
@@ -710,6 +709,7 @@ function initMultiplayer(app) {
 
   // 10) Otishma va Server-Authoritative Zarar / Headshot / Kill
   app.post("/api/mp/shoot", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
     const b = req.body || {};
     const code = cleanCode(b.code);
     const pid = cleanId(b.playerId);
@@ -822,6 +822,7 @@ function initMultiplayer(app) {
 
   // 11) Granata / Tutun sinxronizatsiyasi
   app.post("/api/mp/grenade", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
     const b = req.body || {};
     const code = cleanCode(b.code);
     const pid = cleanId(b.playerId);
@@ -848,24 +849,15 @@ function initMultiplayer(app) {
       if (room.status !== "playing") continue;
       if (!room.dirty) continue;
       room.dirty = false;
-      const rem = Math.max(0, Math.ceil((room.durationSec * 1000 - (now - room.startedAt)) / 1000));
-      const arr = [];
+      let hasSse = false;
       for (const p of room.players.values()) {
-        arr.push([
-          p.id,
-          +p.x.toFixed(2),
-          +p.y.toFixed(2),
-          +p.a.toFixed(2),
-          p.hp,
-          p.alive ? 1 : 0,
-          p.mv ? 1 : 0,
-          now < p.mfUntil ? 1 : 0,
-          p.kills,
-          p.deaths,
-          p.wp
-        ]);
+        if (p.sseRes && !p.sseRes.writableEnded && !p.sseRes.destroyed) {
+          hasSse = true;
+          break;
+        }
       }
-      broadcast(room, "state", { rem, rs: room.redScore, bs: room.blueScore, ot: room.overtime ? 1 : 0, p: arr });
+      if (!hasSse) continue;
+      broadcast(room, "state", buildStatePayload(room, now));
     }
   }, 60);
 
@@ -933,6 +925,12 @@ function initMultiplayer(app) {
       }
 
       if (room.players.size === 0 || (now - room.updatedAt > 10 * 60 * 1000 && room.status !== "playing")) {
+        for (const [expPid, expP] of room.players.entries()) {
+          if (expP && expP.sseRes && !expP.sseRes.writableEnded) {
+            try { expP.sseRes.end(); } catch (e) {}
+          }
+          if (playerRoom.get(expPid) === code) playerRoom.delete(expPid);
+        }
         rooms.delete(code);
         continue;
       }
@@ -972,6 +970,8 @@ function initMultiplayer(app) {
             }
           } else {
             room.status = "ended";
+            room.updatedAt = now;
+            room.dirty = false;
             const winner = room.redScore > room.blueScore ? "red" : (room.blueScore > room.redScore ? "blue" : "draw");
             broadcast(room, "match_end", { winner, room: serializeRoom(room) });
           }

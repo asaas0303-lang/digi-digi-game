@@ -10130,6 +10130,13 @@
         showCsEventBanner('🌐 JONLI ' + gameMode.toUpperCase() + ' JANG BOSHLANDI!');
       }
 
+      function findCombatantById(pid) {
+        for (let i = 0; i < combatants.length; i++) {
+          if (combatants[i].id === pid) return combatants[i];
+        }
+        return null;
+      }
+
       function bindMultiplayerGameHooks() {
         if (!window.DIGI_MP || typeof window.DIGI_MP.setGameHooks !== 'function') return;
         window.DIGI_MP.setGameHooks({
@@ -10162,7 +10169,7 @@
                   myProfile.deaths = player.deaths;
                   continue;
                 }
-                const c = combatants.find(x => x.id === pid);
+                const c = findCombatantById(pid);
                 if (!c) continue;
                 c.targetX = row[1];
                 c.targetY = row[2];
@@ -10187,7 +10194,7 @@
           },
           onShoot: (data) => {
             if (!isMpMatch || !gameRunning || !data) return;
-            const c = combatants.find(x => x.id === data.id);
+            const c = findCombatantById(data.id);
             if (c) c.muzzleFlash = 5;
             const relAngle = Math.atan2(data.y - player.y, data.x - player.x) - player.angle;
             const stereoPan = Math.sin(relAngle);
@@ -10213,7 +10220,7 @@
               triggerDamageFlash();
               updateHud();
             } else {
-              const c = combatants.find(x => x.id === data.targetId);
+              const c = findCombatantById(data.targetId);
               if (c) {
                 c.health = data.hp;
                 c.hitFlash = 4;
@@ -10241,10 +10248,19 @@
             if (data.victimId === myId) {
               player.health = 0;
               keys.fire = false;
+              if (window._autoReloadTimer) {
+                clearTimeout(window._autoReloadTimer);
+                window._autoReloadTimer = null;
+              }
+              player.isReloadPending = false;
+              player.reloadingUntil = 0;
+              player.adsZoom = false;
+              const adsOff = document.getElementById('btnToggleAds');
+              if (adsOff) adsOff.classList.remove('tac-action-btn-active');
               stopAllMovement();
               showToast(`${data.killerName} sizni yo'q qildi! (3s da tirilasiz)`, '💀');
             } else {
-              const c = combatants.find(x => x.id === data.victimId);
+              const c = findCombatantById(data.victimId);
               if (c) {
                 c.health = 0;
                 c.dyingProgress = 0.05;
@@ -10258,6 +10274,16 @@
             if (data.id === myId) {
               player.x = data.x;
               player.y = data.y;
+              player.vx = 0;
+              player.vy = 0;
+              player.currentSpeed = 0;
+              player.adsZoom = false;
+              player.shotShake = 0;
+              player.recoilSide = 0;
+              player.muzzleFlash = 0;
+              player._muzzleFlashNew = false;
+              const adsEl = document.getElementById('btnToggleAds');
+              if (adsEl) adsEl.classList.remove('tac-action-btn-active');
               player.angle = findOpenCorridorAngle(data.x, data.y);
               player.angVel = 0;
               player.pitch = 0;
@@ -10284,7 +10310,7 @@
               player.respawnFireLockUntil = _mpRespNow + 650;
               updateHud();
             } else {
-              const c = combatants.find(x => x.id === data.id);
+              const c = findCombatantById(data.id);
               if (c) {
                 c.alive = true;
                 c.dyingProgress = 0;
@@ -10298,13 +10324,25 @@
           },
           onGrenade: (data) => {
             if (!isMpMatch || !gameRunning || !data) return;
+            if (activeGrenades.length >= 12) return;
             activeGrenades.push({
               kind: data.kind === 'smoke' ? 'smoke' : 'he',
               x: data.x,
               y: data.y,
               vx: data.vx,
               vy: data.vy,
-              timer: 1.15
+              z: 0.92,
+              vz: 2.15,
+              rotX: 0,
+              rotZ: 0,
+              spinX: 9.2,
+              spinZ: 5.8,
+              bounces: 0,
+              timer: 1.15,
+              maxTimer: 1.15,
+              ownerTeam: data.team || (player.team === 'red' ? 'blue' : 'red'),
+              ownerId: data.fromId || '',
+              isRemoteMp: true
             });
           },
           onMatchEnd: (data) => {
@@ -13329,10 +13367,16 @@
         pingSrc = src || 'worker';
         _pingSamples.push(ms);
         if (_pingSamples.length > 3) _pingSamples.shift();
-        const sorted = typeof _pingSamples.toSorted === 'function'
-          ? _pingSamples.toSorted(function(a, b) { return a - b; })
-          : _pingSamples.slice().sort(function(a, b) { return a - b; });
-        curPing = sorted[Math.floor(sorted.length / 2)];
+        const s = _pingSamples;
+        const len = s.length;
+        if (len === 1) {
+          curPing = s[0];
+        } else if (len === 2) {
+          curPing = Math.round((s[0] + s[1]) / 2);
+        } else {
+          const sum3 = s[0] + s[1] + s[2];
+          curPing = sum3 - Math.min(s[0], s[1], s[2]) - Math.max(s[0], s[1], s[2]);
+        }
         elPing.textContent = curPing + 'ms';
         elPing.className = curPing < 90 ? 'font-bold text-emerald-400' : (curPing < 180 ? 'font-bold text-amber-400' : 'font-bold text-red-400');
       }
@@ -13359,6 +13403,10 @@
 
       async function pingCheckFallback() {
         if (!isEnabled || !isInActiveGame() || document.hidden || _pingInFlight) return;
+        if (window.DIGI_MP && window.DIGI_MP.isActive && window.DIGI_MP.isActive() && window._mpLastRttMs > 0) {
+          applyPingSample(window._mpLastRttMs, window._mpLastRttMs, 'mp');
+          return;
+        }
         _pingInFlight = true;
         try {
           const baseUrl = window.location.origin + '/api/tg/ping';
@@ -13388,7 +13436,9 @@
                   }
                 }
               }
-              if (typeof performance.clearResourceTimings === 'function') {
+              if (typeof performance.clearResourceTimings === 'function' &&
+                  typeof performance.getEntriesByType === 'function' &&
+                  performance.getEntriesByType('resource').length > 120) {
                 performance.clearResourceTimings();
               }
             } catch (_) {}

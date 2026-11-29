@@ -27,6 +27,25 @@
 
   let currentPendingSender = null;
   let currentPreviewProfile = null;
+  let _syncInFlight = false;
+  let _notifInFlight = false;
+  let _bridgeToastTimer = null;
+
+  function fetchWithTimeout(url, options, timeoutMs) {
+    const ms = timeoutMs || 6000;
+    const opts = options ? Object.assign({}, options) : {};
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      opts.signal = AbortSignal.timeout(ms);
+      return fetch(url, opts);
+    }
+    if (typeof AbortController !== 'undefined') {
+      const ctrl = new AbortController();
+      const tId = setTimeout(() => ctrl.abort(), ms);
+      opts.signal = ctrl.signal;
+      return fetch(url, opts).finally(() => clearTimeout(tId));
+    }
+    return fetch(url, opts);
+  }
 
   // 1. Lokal xotiradan o'qish
   function loadLocalBridgeState() {
@@ -84,21 +103,22 @@
   }
 
   // 3. Server bazasi bilan sinxronizatsiya (/api/tg/sync)
-  async function syncWithServer(isInitLoad = false) {
-    syncFromGameDOM();
-    saveLocalBridgeState();
-
-    const statsPayload = (window.userStats && typeof window.userStats === 'object') ? {
-      coins: typeof window.userStats.coins === 'number' ? window.userStats.coins : tgState.coins,
-      elo: typeof window.userStats.elo === 'number' ? window.userStats.elo : tgState.elo,
-      botLevel: window.userStats.botLevel || 1,
-      botMatches: window.userStats.botMatches || 0,
-      lobbyMatches: window.userStats.lobbyMatches || 0,
-      totalKills: window.userStats.totalKills || 0,
-      totalHS: window.userStats.totalHS || 0,
-      ownedSkins: Array.isArray(window.userStats.ownedSkins) ? window.userStats.ownedSkins : ['classic'],
-      equippedSkinId: window.userStats.equippedSkinId || 'classic',
-      weaponStats: (window.userStats.weaponStats && typeof window.userStats.weaponStats === 'object') ? window.userStats.weaponStats : undefined
+  function buildSyncPayload(isInitLoad) {
+    const uStats = (window.userStats && typeof window.userStats === 'object') ? window.userStats : null;
+    const wStats = (uStats && uStats.weaponStats && typeof uStats.weaponStats === 'object')
+      ? uStats.weaponStats
+      : undefined;
+    const statsPayload = uStats ? {
+      coins: typeof uStats.coins === 'number' ? uStats.coins : tgState.coins,
+      elo: typeof uStats.elo === 'number' ? uStats.elo : tgState.elo,
+      botLevel: uStats.botLevel || 1,
+      botMatches: uStats.botMatches || 0,
+      lobbyMatches: uStats.lobbyMatches || 0,
+      totalKills: uStats.totalKills || 0,
+      totalHS: uStats.totalHS || 0,
+      ownedSkins: Array.isArray(uStats.ownedSkins) ? uStats.ownedSkins : ['classic'],
+      equippedSkinId: uStats.equippedSkinId || 'classic',
+      weaponStats: wStats
     } : {
       coins: tgState.coins,
       elo: tgState.elo,
@@ -106,25 +126,33 @@
       ownedSkins: ['classic'],
       equippedSkinId: 'classic'
     };
+    return {
+      initLoad: !!isInitLoad,
+      myProfile: {
+        id: tgState.myId,
+        tgId: tgState.myTgId,
+        name: tgState.myName,
+        username: tgState.myUsername,
+        photoUrl: tgState.myPhoto
+      },
+      userStats: statsPayload,
+      blockedUsersMap: tgState.blockedUsers,
+      updatedAt: Date.now()
+    };
+  }
+
+  async function syncWithServer(isInitLoad = false) {
+    if (!isInitLoad && _syncInFlight) return;
+    _syncInFlight = true;
+    syncFromGameDOM();
+    saveLocalBridgeState();
 
     try {
-      const res = await fetch('/api/tg/sync', {
+      const res = await fetchWithTimeout('/api/tg/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          initLoad: !!isInitLoad,
-          myProfile: {
-            id: tgState.myId,
-            tgId: tgState.myTgId,
-            name: tgState.myName,
-            username: tgState.myUsername,
-            photoUrl: tgState.myPhoto
-          },
-          userStats: statsPayload,
-          blockedUsersMap: tgState.blockedUsers,
-          updatedAt: Date.now()
-        })
-      });
+        body: JSON.stringify(buildSyncPayload(isInitLoad))
+      }, 7000);
 
       if (res.ok) {
         const data = await res.json();
@@ -174,6 +202,29 @@
           }
         }
       }
+    } catch (e) {
+    } finally {
+      _syncInFlight = false;
+    }
+  }
+
+  function syncWithServerUnload() {
+    syncFromGameDOM();
+    saveLocalBridgeState();
+    const bodyStr = JSON.stringify(buildSyncPayload(false));
+    try {
+      if (navigator.sendBeacon) {
+        const sent = navigator.sendBeacon('/api/tg/sync', new Blob([bodyStr], { type: 'application/json' }));
+        if (sent) return;
+      }
+    } catch (e) {}
+    try {
+      fetch('/api/tg/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyStr,
+        keepalive: true
+      }).catch(() => {});
     } catch (e) {}
   }
 
@@ -194,12 +245,11 @@
   window.tgBridgeRefreshFromServer = () => syncWithServer(true);
 
   // Sahifa yopilganda yoki fonda qolganda darhol saqlash
-  window.addEventListener('beforeunload', () => {
-    syncWithServer(false);
-  });
+  window.addEventListener('beforeunload', syncWithServerUnload);
+  window.addEventListener('pagehide', syncWithServerUnload);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
-      syncWithServer(false);
+      syncWithServerUnload();
     }
   });
 
@@ -251,6 +301,7 @@
       ).toUpperCase();
       if (!senderId || senderId === 'DOOM-ID') return;
 
+      const senderName = (currentPendingSender && currentPendingSender.name) || "O'yinchi";
       tgState.handledRequests[senderId] = Date.now();
 
       if (actionType === 'block_1_week') {
@@ -260,7 +311,7 @@
       currentPendingSender = null;
 
       try {
-        await fetch('/api/tg/friend-respond', {
+        await fetchWithTimeout('/api/tg/friend-respond', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -268,10 +319,9 @@
             senderId: senderId,
             action: actionType
           })
-        });
+        }, 5000);
       } catch (e) {}
 
-      const senderName = (currentPendingSender && currentPendingSender.name) || "O'yinchi";
       if (actionType === 'accept') {
         showBridgeToast(`✅ ${senderName} do'stlar ro'yxatiga qo'shildi!`);
         syncWithServer(false);
@@ -349,7 +399,7 @@
         btn.textContent = '⏳ Yuborilmoqda...';
 
         try {
-          const res = await fetch('/api/tg/friend-request', {
+          const res = await fetchWithTimeout('/api/tg/friend-request', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -358,19 +408,25 @@
               fromElo: tgState.elo,
               toId: currentPreviewProfile.id
             })
-          });
-          const data = await res.json();
+          }, 6000);
+          const data = await res.json().catch(() => ({}));
           if (data && data.error === 'BLOCKED_1_WEEK') {
-            statusEl.textContent = `🚫 ${currentPreviewProfile.name} sizni 1 haftaga bloklagan (${data.remDays || 7} kun qoldi). Qayta yuborib bo'lmaydi!`;
+            statusEl.textContent = [
+              `🚫 ${currentPreviewProfile.name} sizni 1 haftaga bloklagan `,
+              `(${data.remDays || 7} kun qoldi). Qayta yuborib bo'lmaydi!`
+            ].join('');
             statusEl.className = 'bg-red-950 border border-red-500 rounded-xl px-3 py-2 text-xs text-red-200 font-bold';
             btn.textContent = '🚫 1 HAFTAGA BLOKLANGAN';
+            return;
+          }
+          if (!res.ok) {
+            showBridgeToast('⚠️ Tarmoq xatosi! Qayta urinib ko\'ring.');
             return;
           }
           modalWrap.classList.add('hidden');
           showBridgeToast(`✅ ${currentPreviewProfile.name} ga do'stlashish so'rovi yuborildi!`);
         } catch (e) {
-          modalWrap.classList.add('hidden');
-          showBridgeToast(`✅ ${currentPreviewProfile.name} ga do'stlashish so'rovi yuborildi!`);
+          showBridgeToast('⚠️ Tarmoq xatosi! Qayta urinib ko\'ring.');
         } finally {
           btn.disabled = false;
         }
@@ -431,7 +487,11 @@
     if (toastBox && toastMsg) {
       toastMsg.textContent = msg;
       toastBox.classList.remove('hidden');
-      setTimeout(() => toastBox.classList.add('hidden'), 3200);
+      if (_bridgeToastTimer) clearTimeout(_bridgeToastTimer);
+      _bridgeToastTimer = setTimeout(() => {
+        toastBox.classList.add('hidden');
+        _bridgeToastTimer = null;
+      }, 3200);
     }
   }
 
@@ -453,9 +513,14 @@
   // 6. Bildirishnomalarni har 4 soniyada tekshirish (Real-time Do'stlashish so'rovlari)
   function startNotificationsPolling() {
     setInterval(async () => {
-      if (isGameActiveNow()) return;
+      if (document.hidden || isGameActiveNow() || _notifInFlight) return;
+      _notifInFlight = true;
       try {
-        const res = await fetch(`/api/tg/notifications?myId=${encodeURIComponent(tgState.myId)}`);
+        const res = await fetchWithTimeout(
+          `/api/tg/notifications?myId=${encodeURIComponent(tgState.myId)}`,
+          { cache: 'no-store' },
+          5000
+        );
         if (!res.ok) return;
         const data = await res.json();
         if (data && Array.isArray(data.giftEvents) && data.giftEvents.length > 0) {
@@ -518,106 +583,11 @@
             modal.style.display = '';
           }
         }
-      } catch (e) {}
-    }, 4000);
-  }
-
-  // CS2 uslubidagi JONLI PING + FPS + MS + GPU DIAGNOSTIKA HUD PANELINI yaratish
-  function initNetGraphTelemetry() {
-    if (document.getElementById('digiNetGraphHud')) return;
-
-    const hud = document.createElement('div');
-    hud.id = 'digiNetGraphHud';
-    hud.className = 'fixed top-1 left-2 z-50 flex items-center gap-1.5 bg-black/80 border border-slate-700/80 rounded-lg px-2 py-0.5 text-[10px] font-mono shadow-lg select-none cursor-pointer active:scale-95 transition';
-    hud.title = 'Diagnostika hisobotini nusxalash uchun bosing';
-    hud.innerHTML = `
-      <span id="ngFps" class="font-extrabold text-emerald-400">FPS: 60</span>
-      <span class="text-slate-600">|</span>
-      <span id="ngMs" class="text-sky-300">16ms</span>
-      <span class="text-slate-600">|</span>
-      <span id="ngPing" class="font-bold text-emerald-400">PING: --ms</span>
-      <span class="text-slate-600">|</span>
-      <span id="ngGpu" class="text-amber-300">GPU: 0</span>
-      <span class="text-[9px] bg-slate-800 text-slate-200 px-1 rounded ml-0.5">📋</span>
-    `;
-    document.body.appendChild(hud);
-
-    const elFps = document.getElementById('ngFps');
-    const elMs = document.getElementById('ngMs');
-    const elPing = document.getElementById('ngPing');
-    const elGpu = document.getElementById('ngGpu');
-
-    let frameCount = 0;
-    let lastFpsUpdate = performance.now();
-    let lastFrameTime = performance.now();
-    let maxFrameSpikeMs = 0;
-    let currentFps = 60;
-    let minFps = 60;
-    let currentPing = 0;
-    let freezeCount = 0; // >50ms frame spikes
-
-    function measureFrame(now) {
-      frameCount++;
-      const dt = now - lastFrameTime;
-      lastFrameTime = now;
-      if (dt > maxFrameSpikeMs && dt < 2000) maxFrameSpikeMs = dt;
-      if (dt > 55) freezeCount++;
-
-      if (now - lastFpsUpdate >= 500) {
-        currentFps = Math.min(120, Math.round((frameCount * 1000) / (now - lastFpsUpdate)));
-        if (currentFps < minFps && currentFps > 0) minFps = currentFps;
-        const avgMs = frameCount > 0 ? ((now - lastFpsUpdate) / frameCount).toFixed(1) : '16.6';
-
-        elFps.textContent = `FPS:${currentFps}`;
-        elFps.className = currentFps >= 50 ? 'font-extrabold text-emerald-400' : (currentFps >= 30 ? 'font-extrabold text-amber-400' : 'font-extrabold text-red-500');
-
-        const spikeTag = maxFrameSpikeMs > 45 ? ` (max:${Math.round(maxFrameSpikeMs)}ms)` : '';
-        elMs.textContent = `${avgMs}ms${spikeTag}`;
-        elMs.className = maxFrameSpikeMs > 60 ? 'text-red-400 font-bold' : 'text-sky-300';
-
-        const r = window._mainThreeRenderer;
-        if (r && r.info && r.info.render) {
-          elGpu.textContent = `DC:${r.info.render.calls}`;
-        }
-
-        frameCount = 0;
-        maxFrameSpikeMs = 0;
-        lastFpsUpdate = now;
-      }
-      requestAnimationFrame(measureFrame);
-    }
-    requestAnimationFrame(measureFrame);
-
-    async function measurePing() {
-      const t0 = performance.now();
-      try {
-        const res = await fetch('/api/tg/ping?t=' + Date.now(), { cache: 'no-store' });
-        if (res.ok) {
-          currentPing = Math.round(performance.now() - t0);
-          elPing.textContent = `PING:${currentPing}ms`;
-          elPing.className = currentPing < 80 ? 'font-bold text-emerald-400' : (currentPing < 160 ? 'font-bold text-amber-400' : 'font-bold text-red-500');
-        }
       } catch (e) {
-        elPing.textContent = 'PING:ERR';
-        elPing.className = 'font-bold text-red-500';
+      } finally {
+        _notifInFlight = false;
       }
-    }
-    measurePing();
-    setInterval(measurePing, 3000);
-
-    // Ustiga bosganda diagnostika hisobotini nusxalash
-    hud.addEventListener('click', () => {
-      const r = window._mainThreeRenderer;
-      const dc = (r && r.info && r.info.render) ? r.info.render.calls : 'N/A';
-      const tris = (r && r.info && r.info.render) ? r.info.render.triangles : 'N/A';
-      const report = `[DIGI DIGI DIAGNOSTIKA] FPS: ${currentFps} (Min: ${minFps}) | Ping: ${currentPing}ms | Qotishlar (>55ms): ${freezeCount} marta | GPU DrawCalls: ${dc} | Triangles: ${tris} | DPR: ${window.devicePixelRatio}`;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(report).catch(() => {});
-      }
-      showBridgeToast('📊 Diagnostika nusxalandi! Gemini chatiga yuboring: ' + report);
-      minFps = currentFps;
-      freezeCount = 0;
-    });
+    }, 4000);
   }
 
   // 7. Ishga tushirish (Telegram WebApp Init & Load First)
@@ -681,7 +651,7 @@
     startNotificationsPolling();
     // Har 15 soniyada muntazam sinxronizatsiya (3D jang paytida tarmoq va diskni band qilmaslik uchun pauza qilinadi)
     setInterval(() => {
-      if (isGameActiveNow()) return;
+      if (document.hidden || isGameActiveNow()) return;
       syncWithServer(false);
     }, 15000);
   });
@@ -697,7 +667,7 @@
     const name = targetName || targetId || "O'yinchi";
     if (targetId && typeof targetId === 'string' && (targetId.startsWith('DOOM-') || targetId.startsWith('TG-') || /^[a-zA-Z0-9_\-]+$/.test(targetId)) && !targetId.toLowerCase().includes('bot')) {
       try {
-        const res = await fetch('/api/tg/friend-request', {
+        const res = await fetchWithTimeout('/api/tg/friend-request', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -706,15 +676,19 @@
             fromElo: tgState.elo,
             toId: targetId
           })
-        });
+        }, 6000);
         const data = await res.json().catch(() => ({}));
         if (data && data.error === 'BLOCKED_1_WEEK') {
           showBridgeToast(`🚫 ${name} sizni 1 haftaga bloklagan (${data.remDays || 7} kun qoldi)`);
           return;
         }
+        if (!res.ok) {
+          showBridgeToast('⚠️ Tarmoq xatosi! Qayta urinib ko\'ring.');
+          return;
+        }
         showBridgeToast(`✅ ${name} ga do'stlik so'rovi yuborildi!`);
       } catch (e) {
-        showBridgeToast(`✅ ${name} ga do'stlik so'rovi yuborildi!`);
+        showBridgeToast('⚠️ Tarmoq xatosi! Qayta urinib ko\'ring.');
       }
     } else {
       showBridgeToast(`✅ ${name} ga do'stlik so'rovi yuborildi!`);

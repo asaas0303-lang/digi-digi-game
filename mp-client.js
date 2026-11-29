@@ -11,6 +11,10 @@
   let pollInFlight = false;
   let lastEventSeq = 0;
   let activeMatchStartedAt = 0;
+  let roomsPollInFlight = false;
+  let _lastRoomsSig = "";
+  let _lastRoomUiSig = "";
+  let _leaveBeaconCode = null;
   let roomsPollTimer = null;
   let selectedMpMode = "1v1";
   let _lastStateSentAt = 0;
@@ -80,13 +84,13 @@
     return { id, name };
   }
 
-  async function apiPost(url, bodyObj) {
-    const res = await fetch(url, {
+  async function apiPost(url, bodyObj, timeoutMs) {
+    const res = await fetchWithTimeout(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(bodyObj || {}),
       cache: "no-store"
-    });
+    }, timeoutMs || 7000);
     const data = await res.json().catch(() => ({ ok: false, error: "BAD_JSON" }));
     if (!res.ok && data.ok !== false) data.ok = false;
     return data;
@@ -257,6 +261,7 @@
   function startSyncLoop(code, playerId) {
     stopSyncLoop();
     _manualLeave = false;
+    _leaveBeaconCode = null;
     activeMatchStartedAt = 0;
     pollRoomOnce();
 
@@ -265,6 +270,7 @@
         stopSyncLoop();
         return;
       }
+      if (document.hidden) return;
       if (currentRoom.status === "playing") {
         if (performance.now() - _lastStateSentAt > 450) {
           pollRoomOnce();
@@ -474,35 +480,53 @@
 
   async function refreshOpenRooms() {
     const listEl = document.getElementById("mpOpenRoomsList");
-    if (!listEl || currentRoom) return;
+    if (!listEl || currentRoom || document.hidden || roomsPollInFlight) return;
     const modal = document.getElementById("modalOnline");
     if (!modal || modal.classList.contains("hidden")) return;
     const panelSquad = document.getElementById("panelSquad");
     if (panelSquad && panelSquad.classList.contains("hidden")) return;
 
+    roomsPollInFlight = true;
     try {
-      const res = await fetch("/api/mp/rooms?t=" + Date.now(), { cache: "no-store" });
+      const res = await fetchWithTimeout("/api/mp/rooms?t=" + Date.now(), { cache: "no-store" }, 4500);
       if (!res.ok) return;
       const data = await res.json();
       const rooms = Array.isArray(data.rooms) ? data.rooms : [];
+      const sig = rooms.length === 0
+        ? "__EMPTY__"
+        : rooms.map((r) => `${r.code}:${r.playersCount}:${r.status}`).join("|");
+      if (sig === _lastRoomsSig) return;
+      _lastRoomsSig = sig;
       if (rooms.length === 0) {
-        listEl.innerHTML = `<div class="py-8 px-3 text-center text-[11px] text-slate-400 leading-relaxed">Hozircha ochiq xona yo'q.<br/><span class="text-sky-300 font-semibold">Tez o'yin</span> yoki <span class="text-amber-300 font-semibold">Xona ochish</span> ni bosing.</div>`;
+        listEl.innerHTML = [
+          '<div class="py-8 px-3 text-center text-[11px] text-slate-400 leading-relaxed">',
+          'Hozircha ochiq xona yo\'q.<br/>',
+          '<span class="text-sky-300 font-semibold">Tez o\'yin</span> yoki ',
+          '<span class="text-amber-300 font-semibold">Xona ochish</span> ni bosing.</div>'
+        ].join("");
         return;
       }
       listEl.innerHTML = rooms.map((r) => `
         <div class="ios-fh-row my-1">
           <div class="flex items-center gap-2 min-w-0 flex-1">
-            <span class="ios-fh-stat-pill text-[9.5px] font-bold text-amber-300 px-2 py-0.5 rounded-full shrink-0">${escHtml(r.mode)}</span>
+            <span class="ios-fh-stat-pill text-[9.5px] font-bold text-amber-300 px-2 py-0.5 rounded-full shrink-0">
+              ${escHtml(r.mode)}
+            </span>
             <span class="text-[12px] font-mono font-bold text-white tracking-wide">${escHtml(r.code)}</span>
             <span class="text-[10px] text-slate-400 truncate">${r.playersCount}/${r.maxPlayers}</span>
           </div>
-          <button type="button" data-join-code="${escHtml(r.code)}" data-code="${escHtml(r.code)}" class="mp-join-room-btn ios-btn-blue px-3 py-1 text-[10px] shrink-0">Kirish</button>
+          <button type="button" data-join-code="${escHtml(r.code)}" data-code="${escHtml(r.code)}"
+            class="mp-join-room-btn ios-btn-blue px-3 py-1 text-[10px] shrink-0">Kirish</button>
         </div>
       `).join("");
       listEl.querySelectorAll(".mp-join-room-btn").forEach((btn) => {
-        btn.addEventListener("click", () => joinRoomByCode(btn.getAttribute("data-join-code") || btn.getAttribute("data-code")));
+        const jCode = btn.getAttribute("data-join-code") || btn.getAttribute("data-code");
+        btn.addEventListener("click", () => joinRoomByCode(jCode));
       });
-    } catch (e) {}
+    } catch (e) {
+    } finally {
+      roomsPollInFlight = false;
+    }
   }
 
   function setButtonsBusy(busy) {
@@ -531,18 +555,23 @@
     if (!lobbyBox || !roomBox) return;
 
     if (!currentRoom) {
+      _lastRoomUiSig = "";
       lobbyBox.classList.remove("hidden");
       roomBox.classList.add("hidden");
       updateModePills();
       return;
     }
 
-    lobbyBox.classList.add("hidden");
-    roomBox.classList.remove("hidden");
-
     const me = getPlayerIdentity();
     const isHost = currentRoom.hostId === me.id;
     const players = Array.isArray(currentRoom.players) ? currentRoom.players : [];
+    const rosterSig = players.map(p => `${p.id}:${p.team}:${p.isHost ? 1 : 0}:${p.name}`).join(",");
+    const uiSig = [currentRoom.code, currentRoom.status, currentRoom.hostId, currentRoom.mode, rosterSig].join("|");
+    if (uiSig === _lastRoomUiSig) return;
+    _lastRoomUiSig = uiSig;
+
+    lobbyBox.classList.add("hidden");
+    roomBox.classList.remove("hidden");
     const reds = players.filter((p) => p.team === "red");
     const blues = players.filter((p) => p.team === "blue");
 
@@ -763,8 +792,10 @@
     }, 550);
   }
 
-  window.addEventListener("beforeunload", () => {
+  function sendLeaveBeaconOnce() {
     if (!currentRoom) return;
+    if (_leaveBeaconCode === currentRoom.code) return;
+    _leaveBeaconCode = currentRoom.code;
     const me = getPlayerIdentity();
     const payload = JSON.stringify({ code: currentRoom.code, playerId: me.id });
     try {
@@ -772,7 +803,10 @@
         navigator.sendBeacon("/api/mp/leave", new Blob([payload], { type: "application/json" }));
       }
     } catch (e) {}
-  });
+  }
+
+  window.addEventListener("beforeunload", sendLeaveBeaconOnce);
+  window.addEventListener("pagehide", sendLeaveBeaconOnce);
 
   // 3-Bosqich (index.html 3D arena) uchun global Multiplayer kontrolleri
   window.DIGI_MP = {
@@ -816,6 +850,17 @@
       }, 3500)
       .then(r => {
         window._mpLastRttMs = Math.max(1, Math.round(performance.now() - sendT0));
+        if (r.status === 404) {
+          stopSyncLoop();
+          currentRoom = null;
+          activeMatchStartedAt = 0;
+          renderMpRoomUI();
+          showMpToast("Xona yopildi yoki aloqa uzildi", "ℹ️");
+          if (_hooks && typeof _hooks.onMatchEnd === "function") {
+            try { _hooks.onMatchEnd({ winner: "draw", disconnected: true }); } catch (e) {}
+          }
+          return null;
+        }
         return r.ok ? r.json() : null;
       })
       .then(data => {

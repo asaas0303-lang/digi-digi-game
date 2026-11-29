@@ -405,12 +405,48 @@ function checkZeroBreakageAndFps(html) {
     details.push('sfx-engine.js da faqat ak47.mp3?v=3 va headshot.mp3 ruxsat etilgan');
   }
 
+  // 8-Modul qoidalari (MP AK-47 anti-cheat, 404/unload, dead NetGraph, atomik DB)
+  const readCode = f => {
+    const fp = path.join(ROOT, f);
+    return fs.existsSync(fp) ? fs.readFileSync(fp, 'utf8') : '';
+  };
+  const srvCode = readCode('server.js');
+  if (!/\bflushDbAtomic\b/.test(srvCode) || !/\bDB_TMP_FILE\b/.test(srvCode) ||
+      !/\bcheckedAt\b/.test(srvCode)) {
+    failed = true;
+    details.push('server.js da flushDbAtomic/DB_TMP_FILE/checkedAt himoyasi topilmadi');
+  }
+  const mpEng = readCode('mp_engine.js');
+  if (!/maxDmg:\s*48\b/.test(mpEng) || !/playerRoom\.delete\(\s*expPid\s*\)/.test(mpEng)) {
+    failed = true;
+    details.push('mp_engine.js da AK-47 TOUR_WEAPON_SPECS yoki playerRoom.delete(expPid) yo\'q');
+  }
+  const mpCli = readCode('mp-client.js');
+  if (!/r\.status\s*===\s*404/.test(mpCli) || !/\b_lastRoomUiSig\b/.test(mpCli) ||
+      !/\bpagehide\b/.test(mpCli)) {
+    failed = true;
+    details.push('mp-client.js da 404/_lastRoomUiSig/pagehide himoyasi to\'liq emas');
+  }
+  const tgBr = readCode('telegram-bridge.js');
+  if (/\binitNetGraphTelemetry\b/.test(tgBr) || !/\bsyncWithServerUnload\b/.test(tgBr) ||
+      !/\b_notifInFlight\b/.test(tgBr)) {
+    failed = true;
+    details.push('telegram-bridge.js da syncWithServerUnload/_notifInFlight yoki o\'lik kod xatosi');
+  }
+  if (!/\bfindCombatantById\b/.test(html) || !/isRemoteMp:\s*true\b/.test(html)) {
+    failed = true;
+    details.push('index.html da findCombatantById yoki isRemoteMp: true topilmadi');
+  }
+
   return {
     name: '4. 60 FPS va Zero-Breakage Qoidalari',
     status: failed ? 'FAIL' : 'PASS',
     summary: failed
       ? `${details.length} ta qoidabuzarlik`
-      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4/5/6/7: OK`,
+      : [
+          `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0,`,
+          `PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4/5/6/7/8: OK`
+        ].join(' '),
     details
   };
 }

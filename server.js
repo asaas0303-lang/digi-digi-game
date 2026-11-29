@@ -67,17 +67,22 @@ function resolveHotAssetPath(fileName) {
 function getHotAsset(urlPath) {
   const spec = HOT_TEXT_ASSETS[urlPath];
   if (!spec) return null;
+  const nowMs = Date.now();
+  const cached = hotAssetCache.get(spec.fileName);
+  if (cached && (nowMs - cached.checkedAt) < 2000) {
+    return cached;
+  }
   const fullPath = resolveHotAssetPath(spec.fileName);
   if (!fullPath) return null;
   try {
     const stat = fs.statSync(fullPath);
-    const cached = hotAssetCache.get(spec.fileName);
     if (cached && cached.mtimeMs === stat.mtimeMs) {
+      cached.checkedAt = nowMs;
       return cached;
     }
     const raw = fs.readFileSync(fullPath);
     const gzip = zlib.gzipSync(raw, { level: 6 });
-    const entry = { mtimeMs: stat.mtimeMs, raw, gzip, contentType: spec.contentType };
+    const entry = { mtimeMs: stat.mtimeMs, checkedAt: nowMs, raw, gzip, contentType: spec.contentType };
     hotAssetCache.set(spec.fileName, entry);
     return entry;
   } catch (_) {
@@ -164,14 +169,54 @@ function loadDb() {
 }
 
 let _saveTimer = null;
+let _dbWriteInFlight = false;
+let _dbWritePending = false;
+const DB_TMP_FILE = DB_FILE + ".tmp";
+
+async function flushDbAtomic() {
+  if (_dbWriteInFlight) {
+    _dbWritePending = true;
+    return;
+  }
+  _dbWriteInFlight = true;
+  try {
+    const payload = JSON.stringify(db);
+    await fs.promises.writeFile(DB_TMP_FILE, payload, "utf8");
+    await fs.promises.rename(DB_TMP_FILE, DB_FILE);
+  } catch (err) {
+    console.error("DB atomic save error:", err);
+  } finally {
+    _dbWriteInFlight = false;
+    if (_dbWritePending) {
+      _dbWritePending = false;
+      flushDbAtomic();
+    }
+  }
+}
+
 function saveDb() {
   if (_saveTimer) clearTimeout(_saveTimer);
   _saveTimer = setTimeout(() => {
-    fs.promises.writeFile(DB_FILE, JSON.stringify(db), "utf8").catch(err => {
-      console.error("DB save error:", err);
-    });
+    _saveTimer = null;
+    flushDbAtomic();
   }, 1000);
 }
+
+function flushDbSyncOnExit() {
+  try {
+    if (_saveTimer) {
+      clearTimeout(_saveTimer);
+      _saveTimer = null;
+    }
+    fs.writeFileSync(DB_TMP_FILE, JSON.stringify(db), "utf8");
+    fs.renameSync(DB_TMP_FILE, DB_FILE);
+  } catch (err) {
+    console.error("DB exit flush error:", err.message);
+  }
+}
+
+process.once("SIGTERM", () => { flushDbSyncOnExit(); process.exit(0); });
+process.once("SIGINT", () => { flushDbSyncOnExit(); process.exit(0); });
 
 loadDb();
 
