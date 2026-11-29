@@ -30,6 +30,10 @@ const BOT_TOKEN = process.env.BOT_TOKEN || "9299427859:AAHPfHEA_Ze5r_ulGYaAprh3G
 const APP_URL = "https://digi-digi.livops.app";
 
 app.use(express.json({ limit: "2mb" }));
+app.use("/api/", (req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+});
 
 app.use((req, res, next) => {
   if (req.path === "/" || req.path.endsWith(".html") || req.path.endsWith(".js")) {
@@ -162,12 +166,14 @@ function loadDb() {
       if (Array.isArray(parsed.giftEvents)) db.giftEvents = parsed.giftEvents;
       if (parsed.monthlyBonusPool && typeof parsed.monthlyBonusPool === "object") db.monthlyBonusPool = parsed.monthlyBonusPool;
       if (parsed.weeklyChampion && typeof parsed.weeklyChampion === "object") db.weeklyChampion = parsed.weeklyChampion;
+      pruneDbEvents();
     }
   } catch (err) {
     console.error("DB Load error:", err.message);
   }
 }
 
+let tourEngine = null;
 let _saveTimer = null;
 let _dbWriteInFlight = false;
 let _dbWritePending = false;
@@ -212,6 +218,9 @@ function flushDbSyncOnExit() {
     fs.renameSync(DB_TMP_FILE, DB_FILE);
   } catch (err) {
     console.error("DB exit flush error:", err.message);
+  }
+  if (typeof tourEngine !== "undefined" && tourEngine && typeof tourEngine.flushSync === "function") {
+    tourEngine.flushSync();
   }
 }
 
@@ -682,6 +691,118 @@ function tgApiCall(method, payload) {
 
 // (Eski ping endpointi yuqoriga ko'chirildi - bu blok o'chirildi)
 
+function sanitizeHttpUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const u = raw.trim().slice(0, 512);
+  if (!u || !/^https?:\/\//i.test(u) || /[<>"']/.test(u)) return "";
+  return u;
+}
+
+function sanitizeBlockedMap(prevMap, rawMap) {
+  const now = Date.now();
+  const maxUntil = now + ONE_WEEK_MS + 86400000;
+  const merged = Object.assign(
+    {},
+    (prevMap && typeof prevMap === "object") ? prevMap : {},
+    (rawMap && typeof rawMap === "object") ? rawMap : {}
+  );
+  const clean = {};
+  let cnt = 0;
+  for (const k of Object.keys(merged)) {
+    if (cnt >= 200) break;
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    const cleanKey = String(k || "").trim().toUpperCase().slice(0, 32);
+    const ts = Number(merged[k]);
+    if (cleanKey && Number.isFinite(ts) && ts > now && ts < maxUntil) {
+      clean[cleanKey] = Math.floor(ts);
+      cnt++;
+    }
+  }
+  return clean;
+}
+
+function sanitizeClientSyncStats(prevStats, rawStats) {
+  const pObj = (prevStats && typeof prevStats === "object") ? prevStats : {};
+  const rObj = (rawStats && typeof rawStats === "object") ? rawStats : {};
+
+  const prevCoins = Math.max(0, Math.min(50000000, Math.floor(Number(pObj.coins) || 0)));
+  const hasCoins = rObj.coins !== undefined && Number.isFinite(Number(rObj.coins));
+  const rawCoins = hasCoins ? Math.max(0, Math.floor(Number(rObj.coins))) : prevCoins;
+  const coins = Math.max(
+    0,
+    Math.min(50000000, rawCoins > prevCoins ? Math.min(rawCoins, prevCoins + 25000) : rawCoins)
+  );
+
+  const prevElo = Math.max(0, Math.min(10000, Math.floor(Number(pObj.elo) || 1000)));
+  const hasElo = rObj.elo !== undefined && Number.isFinite(Number(rObj.elo));
+  const rawElo = hasElo ? Math.floor(Number(rObj.elo)) : prevElo;
+  const eloDelta = Math.max(-200, Math.min(200, rawElo - prevElo));
+  const elo = Math.max(0, Math.min(10000, prevElo + eloDelta));
+
+  const prevLv = Math.max(1, Math.min(100, Math.floor(Number(pObj.botLevel) || 1)));
+  const hasLv = rObj.botLevel !== undefined && Number.isFinite(Number(rObj.botLevel));
+  const botLevel = Math.max(1, Math.min(100, hasLv ? Math.floor(Number(rObj.botLevel)) : prevLv));
+
+  const capStep = (pA, pB, rA, rB, maxStep) => {
+    const pVal = Math.max(0, Math.floor(Math.max(Number(pA) || 0, Number(pB) || 0)));
+    const hasRaw = (rA !== undefined && Number.isFinite(Number(rA))) ||
+      (rB !== undefined && Number.isFinite(Number(rB)));
+    if (!hasRaw) return pVal;
+    const rVal = Math.max(0, Math.floor(Math.max(Number(rA) || 0, Number(rB) || 0)));
+    return Math.min(rVal, pVal + maxStep);
+  };
+  const kills = capStep(pObj.kills, pObj.totalKills, rObj.kills, rObj.totalKills, 150);
+  const headshots = capStep(pObj.headshots, pObj.totalHS, rObj.headshots, rObj.totalHS, 150);
+  const m5 = capStep(pObj.matches5v5, pObj.botMatches, rObj.matches5v5, rObj.botMatches, 15);
+  const mOn = capStep(pObj.matchesOnline, pObj.lobbyMatches, rObj.matchesOnline, rObj.lobbyMatches, 15);
+
+  let skins = Array.isArray(rObj.ownedSkins)
+    ? rObj.ownedSkins.filter(s => typeof s === "string").map(s => s.trim().slice(0, 32)).filter(Boolean)
+    : (Array.isArray(pObj.ownedSkins) ? pObj.ownedSkins.slice(0, 20) : []);
+  skins = Array.from(new Set(["classic", ...skins])).slice(0, 20);
+
+  const rawEq = typeof rObj.equippedSkinId === "string" ? rObj.equippedSkinId.trim().slice(0, 32) : "";
+  const prevEq = typeof pObj.equippedSkinId === "string" ? pObj.equippedSkinId.trim().slice(0, 32) : "";
+  const eq = rawEq || prevEq || "classic";
+
+  const out = {
+    coins,
+    elo,
+    botLevel,
+    kills,
+    totalKills: kills,
+    headshots,
+    totalHS: headshots,
+    matches5v5: m5,
+    botMatches: m5,
+    matchesOnline: mOn,
+    lobbyMatches: mOn,
+    ownedSkins: skins,
+    equippedSkinId: eq
+  };
+  if (rObj.weaponStats && typeof rObj.weaponStats === "object") {
+    out.weaponStats = sanitizeWeaponStatsMap(rObj.weaponStats);
+  }
+  return out;
+}
+
+function pruneDbEvents() {
+  const now = Date.now();
+  const maxPendingAge = 30 * 24 * 60 * 60 * 1000;
+  if (Array.isArray(db.friendRequests)) {
+    const pending = db.friendRequests.filter(
+      r => r && r.status === "pending" && (now - (Number(r.createdAt) || 0)) <= maxPendingAge
+    );
+    const resolved = db.friendRequests.filter(r => r && r.status !== "pending").slice(-100);
+    db.friendRequests = pending.concat(resolved);
+  }
+  if (Array.isArray(db.giftEvents)) {
+    const undelivered = db.giftEvents.filter(e => e && !e.delivered);
+    const delivered = db.giftEvents.filter(e => e && e.delivered).slice(-150);
+    db.giftEvents = undelivered.concat(delivered);
+  }
+}
+
 // 1) O'yinchi profilini va o'yin ma'lumotlarini (tangalar, skinlar, ELO, bloklar) saqlash va olish
 app.post("/api/tg/sync", (req, res) => {
   const { myProfile, userStats, blockedUsersMap, savedFriends, initLoad } = req.body || {};
@@ -689,17 +810,15 @@ app.post("/api/tg/sync", (req, res) => {
     return res.status(400).json({ ok: false, error: "INVALID_PROFILE" });
   }
 
-  const pid = String(myProfile.id).trim().toUpperCase();
-  let existing = db.players[pid];
-
-  // SERVER-AUTHORITATIVE KRISTAL VA SOVG'ALAR HIMOYA QALQONI:
-  const safeClientStats = (userStats && typeof userStats === "object") ? Object.assign({}, userStats) : null;
-  if (safeClientStats) {
-    delete safeClientStats.gems;
-    delete safeClientStats.gifts;
-    delete safeClientStats.prestige;
-    delete safeClientStats.giftSummary;
+  const pid = String(myProfile.id).trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 32);
+  if (!pid) {
+    return res.status(400).json({ ok: false, error: "INVALID_PROFILE" });
   }
+  const cleanName = String(myProfile.name || "").trim().slice(0, 32);
+  const cleanUser = String(myProfile.username || "").trim().replace(/^@+/, "").slice(0, 32);
+  const cleanPhoto = sanitizeHttpUrl(myProfile.photoUrl);
+
+  let existing = db.players[pid];
 
   if (!existing) {
     let oldKey = null;
@@ -713,12 +832,14 @@ app.post("/api/tg/sync", (req, res) => {
         if (r.fromId === oldKey) r.fromId = pid;
         if (r.toId === oldKey) r.toId = pid;
       });
+      const hasUpd = !initLoad && userStats && typeof userStats === "object";
+      const safeMergedStats = hasUpd ? sanitizeClientSyncStats(oldP.userStats, userStats) : null;
       const merged = {
         id: pid,
         tgId: myProfile.tgId || oldP.tgId || null,
-        name: myProfile.name || oldP.name || "Player",
-        username: myProfile.username || oldP.username || "",
-        photoUrl: myProfile.photoUrl || oldP.photoUrl || "",
+        name: cleanName || oldP.name || "Player",
+        username: cleanUser || oldP.username || "",
+        photoUrl: cleanPhoto || sanitizeHttpUrl(oldP.photoUrl),
         userStats: Object.assign({
           coins: 0,
           gems: 0,
@@ -733,14 +854,15 @@ app.post("/api/tg/sync", (req, res) => {
           ownedSkins: ["classic"],
           equippedSkinId: "classic",
           weaponStats: {}
-        }, oldP.userStats || {}, (safeClientStats && !initLoad) ? safeClientStats : {}),
-        blockedUsersMap: Object.assign({}, oldP.blockedUsersMap || {}, blockedUsersMap || {}),
+        }, oldP.userStats || {}, safeMergedStats || {}),
+        blockedUsersMap: sanitizeBlockedMap(oldP.blockedUsersMap, blockedUsersMap),
         savedFriends: Array.isArray(savedFriends) ? savedFriends : (oldP.savedFriends || []),
         createdAt: oldP.createdAt || Date.now(),
         updatedAt: Date.now(),
         lastSeenAt: Date.now()
       };
-      merged.userStats.weaponStats = mergeWeaponStats(oldP.userStats && oldP.userStats.weaponStats, (safeClientStats && !initLoad) ? safeClientStats.weaponStats : null);
+      const oldWs = oldP.userStats && oldP.userStats.weaponStats;
+      merged.userStats.weaponStats = mergeWeaponStats(oldWs, safeMergedStats ? safeMergedStats.weaponStats : null);
       ensurePlayerEconomy(merged);
       db.players[pid] = merged;
       saveDb();
@@ -748,12 +870,14 @@ app.post("/api/tg/sync", (req, res) => {
     }
 
     // Yangi o'yinchi: boshlang'ich tangalar va kristallar: 0!
+    const hasNewUpd = !initLoad && userStats && typeof userStats === "object";
+    const safeNewStats = hasNewUpd ? sanitizeClientSyncStats(null, userStats) : null;
     const newPlayer = {
       id: pid,
       tgId: myProfile.tgId || null,
-      name: myProfile.name || "Player",
-      username: myProfile.username || "",
-      photoUrl: myProfile.photoUrl || "",
+      name: cleanName || "Player",
+      username: cleanUser,
+      photoUrl: cleanPhoto,
       userStats: {
         coins: 0,
         gems: 0,
@@ -769,16 +893,16 @@ app.post("/api/tg/sync", (req, res) => {
         equippedSkinId: "classic",
         weaponStats: {}
       },
-      blockedUsersMap: {},
+      blockedUsersMap: sanitizeBlockedMap(null, blockedUsersMap),
       savedFriends: [],
       createdAt: Date.now(),
       updatedAt: Date.now(),
       lastSeenAt: Date.now()
     };
-    if (safeClientStats && !initLoad) {
-      newPlayer.userStats = Object.assign({}, newPlayer.userStats, safeClientStats);
+    if (safeNewStats) {
+      newPlayer.userStats = Object.assign({}, newPlayer.userStats, safeNewStats);
     }
-    newPlayer.userStats.weaponStats = mergeWeaponStats(null, (safeClientStats && !initLoad) ? safeClientStats.weaponStats : null);
+    newPlayer.userStats.weaponStats = mergeWeaponStats(null, safeNewStats ? safeNewStats.weaponStats : null);
     ensurePlayerEconomy(newPlayer);
     db.players[pid] = newPlayer;
     saveDb();
@@ -786,14 +910,17 @@ app.post("/api/tg/sync", (req, res) => {
   }
 
   // Mavjud o'yinchi
-  existing.name = myProfile.name || existing.name;
-  existing.username = myProfile.username || existing.username || "";
+  existing.name = cleanName || existing.name;
+  existing.username = cleanUser || existing.username || "";
   existing.tgId = myProfile.tgId || existing.tgId || null;
-  existing.photoUrl = myProfile.photoUrl || existing.photoUrl || "";
+  existing.photoUrl = cleanPhoto || sanitizeHttpUrl(existing.photoUrl);
   existing.lastSeenAt = Date.now();
 
   // Agar initLoad === true bo'lsa, bazadagi saqlangan statistikani 0 bilan ezib yubormaymiz!
-  if (!initLoad && safeClientStats) {
+  const safeClientStats = (!initLoad && userStats && typeof userStats === "object")
+    ? sanitizeClientSyncStats(existing.userStats, userStats)
+    : null;
+  if (safeClientStats) {
     const prevNorm = normalizeUserStats(existing.userStats);
     const prevWeaponStats = existing.userStats && existing.userStats.weaponStats;
     existing.userStats = Object.assign({}, existing.userStats, safeClientStats);
@@ -813,9 +940,7 @@ app.post("/api/tg/sync", (req, res) => {
     existing.userStats.weaponStats = sanitizeWeaponStatsMap(existing.userStats.weaponStats);
   }
 
-  if (blockedUsersMap && typeof blockedUsersMap === "object") {
-    existing.blockedUsersMap = Object.assign({}, existing.blockedUsersMap, blockedUsersMap);
-  }
+  existing.blockedUsersMap = sanitizeBlockedMap(existing.blockedUsersMap, blockedUsersMap);
   // savedFriends 100% server-authoritative — klientdan kelgan savedFriends mavjud o'yinchiga qo'shilmaydi!
 
   ensurePlayerEconomy(existing);
@@ -906,6 +1031,7 @@ app.post("/api/tg/friend-request", (req, res) => {
       });
     }
 
+    pruneDbEvents();
     saveDb();
     return res.json({ ok: true, autoAccepted: true });
   }
@@ -923,6 +1049,7 @@ app.post("/api/tg/friend-request", (req, res) => {
       createdAt: Date.now(),
       status: "pending"
     });
+    pruneDbEvents();
     saveDb();
   }
 
@@ -962,7 +1089,10 @@ app.get("/api/tg/notifications", (req, res) => {
 
   const unDeliveredGifts = (db.giftEvents || []).filter(e => e.toId === myId && !e.delivered);
   unDeliveredGifts.forEach(e => { e.delivered = true; });
-  if (unDeliveredGifts.length > 0) saveDb();
+  if (unDeliveredGifts.length > 0) {
+    pruneDbEvents();
+    saveDb();
+  }
 
   return res.json({ requests: enriched, giftEvents: unDeliveredGifts });
 });
@@ -1019,6 +1149,7 @@ app.post("/api/tg/friend-respond", (req, res) => {
     }
   }
 
+  pruneDbEvents();
   saveDb();
   return res.json({ ok: true, action });
 });
@@ -1664,6 +1795,8 @@ app.post("/api/tg/gifts/buy", (req, res) => {
       return res.status(400).json({ ok: false, error: "NOT_ENOUGH_GEMS", needed: gift.price, current: curGems, message: "Kristallar yetarli emas! Admindan kristal sotib oling (1 💎 = 1,000 so'm)." });
     }
     buyer.userStats.gems = Math.max(0, Math.floor(curGems - gift.price));
+  } else {
+    return res.status(400).json({ ok: false, error: "INVALID_CURRENCY" });
   }
 
   const cleanNote = String(note || "").trim().slice(0, 80);
@@ -1703,7 +1836,7 @@ app.post("/api/tg/gifts/buy", (req, res) => {
     if (target.tgId) {
       const giftMsg =
         `🎁 <b>Sizga yangi 3D sovg'a keldi!</b>\n\n` +
-        `👤 Kimdan: <b>${escapeHtml(buyer.name || buyer.id)}</b> (${buyer.id})\n` +
+        `👤 Kimdan: <b>${escapeHtml(buyer.name || buyer.id)}</b> (${escapeHtml(buyer.id)})\n` +
         `${gift.icon} Sovg'a: <b>${escapeHtml(gift.name)}</b> (+${gift.prestige} Obro')\n` +
         (cleanNote ? `💬 Tilak: <i>"${escapeHtml(cleanNote)}"</i>\n\n` : '\n') +
         `👑 O'yinda umumiy Obro'ingiz oshdi! Kolleksiyani ko'rish uchun kiring:`;
@@ -1721,6 +1854,7 @@ app.post("/api/tg/gifts/buy", (req, res) => {
     }
   }
 
+  pruneDbEvents();
   saveDb();
 
   return res.json({
@@ -1801,7 +1935,7 @@ app.post("/api/tg/gifts/transfer", (req, res) => {
     const prestige = gift ? gift.prestige : 0;
     const transferMsg =
       `🎁 <b>Sizga yangi 3D sovg'a hadya qilindi!</b>\n\n` +
-      `👤 Kimdan: <b>${escapeHtml(fromP.name || fromP.id)}</b> (${fromP.id})\n` +
+      `👤 Kimdan: <b>${escapeHtml(fromP.name || fromP.id)}</b> (${escapeHtml(fromP.id)})\n` +
       `${giftIcon} Sovg'a: <b>${escapeHtml(giftName)}</b> (+${prestige} Obro')\n` +
       (cleanNote ? `💬 Tilak: <i>"${escapeHtml(cleanNote)}"</i>\n\n` : '\n') +
       `👑 O'yinda umumiy Obro'ingiz oshdi! Kolleksiyani ko'rish uchun kiring:`;
@@ -1818,6 +1952,7 @@ app.post("/api/tg/gifts/transfer", (req, res) => {
     }).catch(() => {});
   }
 
+  pruneDbEvents();
   saveDb();
 
   return res.json({
@@ -1952,6 +2087,9 @@ app.post("/api/tg/bonus/spin", (req, res) => {
     }
 
     const gift = getGiftById(pickedGiftId);
+    if (!gift) {
+      return res.status(500).json({ ok: false, error: "GIFT_NOT_FOUND" });
+    }
     // 0 tanga qo'shiladi! Haqiqiy uid = makeGiftUid() bilan p.userStats.gifts.push(item)
     const item = {
       uid: makeGiftUid(),
@@ -2126,7 +2264,6 @@ app.post("/api/tg/friend-message", async (req, res) => {
 });
 
 // 6) Telegram Bot Webhook (/api/tg/webhook)
-let tourEngine = null;
 app.post("/api/tg/webhook", async (req, res) => {
   try {
     const update = req.body || {};
@@ -2187,7 +2324,7 @@ app.post("/api/tg/webhook", async (req, res) => {
       }
 
       const welcomeText =
-        `🪖 <b>Salom, ${firstName}!</b>\n\n` +
+        `🪖 <b>Salom, ${escapeHtml(firstName)}!</b>\n\n` +
         `🔥 <b>DIGI DIGI — Global Offensive</b> taktik 3D labirint jangiga xush kelibsiz!\n\n` +
         `🎯 <b>Sizni nimalar kutmoqda?</b>\n` +
         `• 🔫 <b>5v5 va 1v1 Duel:</b> Do'stlaringiz yoki aqlli botlarga qarshi shiddatli otishmalar\n` +

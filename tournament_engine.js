@@ -227,12 +227,15 @@ function initTournament({ app, db, saveDb, tgApiCall, DATA_DIR, APP_URL, ADMIN_T
     _mpEngine = eng || null;
   }
   const TOUR_DB_FILE = path.join(DATA_DIR, "tournaments_db.json");
+  const TOUR_DB_TMP_FILE = TOUR_DB_FILE + ".tmp";
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
 
   let tourDb = { seq: 0, active: null, history: [] };
   let _tourSaveTimer = null;
+  let _tourWriteInFlight = false;
+  let _tourWritePending = false;
 
   function loadTourDb() {
     try {
@@ -249,20 +252,63 @@ function initTournament({ app, db, saveDb, tgApiCall, DATA_DIR, APP_URL, ADMIN_T
     }
   }
 
+  async function flushTourDbAtomic() {
+    if (_tourWriteInFlight) {
+      _tourWritePending = true;
+      return;
+    }
+    _tourWriteInFlight = true;
+    try {
+      const payload = JSON.stringify(tourDb);
+      await fs.promises.writeFile(TOUR_DB_TMP_FILE, payload, "utf8");
+      await fs.promises.rename(TOUR_DB_TMP_FILE, TOUR_DB_FILE);
+    } catch (err) {
+      console.error("[Tournament] DB atomic save error:", err.message);
+    } finally {
+      _tourWriteInFlight = false;
+      if (_tourWritePending) {
+        _tourWritePending = false;
+        flushTourDbAtomic();
+      }
+    }
+  }
+
   function saveTourDb() {
     if (_tourSaveTimer) clearTimeout(_tourSaveTimer);
     _tourSaveTimer = setTimeout(() => {
-      fs.promises.writeFile(TOUR_DB_FILE, JSON.stringify(tourDb, null, 2), "utf8").catch(err => {
-        console.error("[Tournament] DB save error:", err.message);
-      });
+      _tourSaveTimer = null;
+      flushTourDbAtomic();
     }, 400);
-    if (_tourSaveTimer.unref) _tourSaveTimer.unref();
+  }
+
+  function flushTourDbSyncOnExit() {
+    try {
+      if (_tourSaveTimer) {
+        clearTimeout(_tourSaveTimer);
+        _tourSaveTimer = null;
+      }
+      fs.writeFileSync(TOUR_DB_TMP_FILE, JSON.stringify(tourDb), "utf8");
+      fs.renameSync(TOUR_DB_TMP_FILE, TOUR_DB_FILE);
+    } catch (err) {
+      console.error("[Tournament] DB exit flush error:", err.message);
+    }
   }
 
   loadTourDb();
 
   // 60 soniyalik RAM kesh (faqat isMember === true holatlar uchun)
   const memberCache = new Map();
+  function pruneMemberCache(now) {
+    if (memberCache.size <= 400) return;
+    for (const [ck, cv] of memberCache.entries()) {
+      if (!cv || (now - cv.ts) >= 60000) memberCache.delete(ck);
+    }
+    while (memberCache.size > 400) {
+      const firstKey = memberCache.keys().next().value;
+      if (firstKey === undefined) break;
+      memberCache.delete(firstKey);
+    }
+  }
 
   async function safeTgCall(method, payload) {
     try {
@@ -307,7 +353,9 @@ function initTournament({ app, db, saveDb, tgApiCall, DATA_DIR, APP_URL, ADMIN_T
       (status === "restricted" && parsed.result.is_member === true);
 
     if (isMember) {
-      memberCache.set(key, { isMember: true, status, ts: Date.now() });
+      const nowMs = Date.now();
+      memberCache.set(key, { isMember: true, status, ts: nowMs });
+      pruneMemberCache(nowMs);
     }
     return { ok: true, isMember, status, cached: false };
   }
@@ -1115,13 +1163,20 @@ function initTournament({ app, db, saveDb, tgApiCall, DATA_DIR, APP_URL, ADMIN_T
         }
       }
 
+      function sanitizeTourUrl(raw) {
+        if (typeof raw !== "string") return "";
+        const u = raw.trim().slice(0, 512);
+        if (!u || !/^https?:\/\//i.test(u) || /[<>"']/.test(u)) return "";
+        return u;
+      }
+
       const elo = Number((mainP && mainP.userStats && mainP.userStats.elo)) || 1000;
       const participant = {
         playerId: pid,
         tgId: resolvedTgId,
         name: String(name || (mainP && mainP.name) || "Jangchi").slice(0, 40),
         username: String(username || (mainP && mainP.username) || "").replace(/^@+/, ""),
-        photoUrl: String(photoUrl || (mainP && mainP.photoUrl) || ""),
+        photoUrl: sanitizeTourUrl(photoUrl || (mainP && mainP.photoUrl) || ""),
         elo,
         checkedIn: active.status === "checkin",
         checkedInAt: active.status === "checkin" ? Date.now() : 0,
@@ -1281,6 +1336,12 @@ function initTournament({ app, db, saveDb, tgApiCall, DATA_DIR, APP_URL, ADMIN_T
 
       if (!winnerObj) {
         return res.status(403).json({ ok: false, error: "NOT_A_WINNER" });
+      }
+      if (winnerObj.paid) {
+        return res.status(409).json({ ok: false, error: "ALREADY_PAID" });
+      }
+      if (winnerObj.payout && Date.now() - (winnerObj.payout.submittedAt || 0) < 30000) {
+        return res.status(429).json({ ok: false, error: "TOO_FAST" });
       }
 
       const cleanCard = String(cardNumber || "").replace(/\D/g, "");
@@ -1674,11 +1735,18 @@ function initTournament({ app, db, saveDb, tgApiCall, DATA_DIR, APP_URL, ADMIN_T
           if (activeMatch && activeMatch.p1 && activeMatch.p2) {
             const opp = activeMatch.p1.playerId === part.playerId ? activeMatch.p2 : activeMatch.p1;
             const dqRes = await reportMatchResult(activeMatch.id, opp.playerId, 1, 0, { tko: true, dqReason: reason });
-            await sendAdminDm(`⛔ <b>${escapeHtml(part.name)}</b> (<code>${part.playerId}</code>) diskvalifikatsiya qilindi. <code>${activeMatch.id}</code> g'olibi: <b>${escapeHtml(opp.name)}</b>.${dqRes.tournamentFinished ? " 🏆 Turnir yakunlandi!" : ""}`);
+            await sendAdminDm(
+              `⛔ <b>${escapeHtml(part.name)}</b> (<code>${escapeHtml(part.playerId)}</code>) ` +
+              `diskvalifikatsiya qilindi. <code>${escapeHtml(activeMatch.id)}</code> g'olibi: ` +
+              `<b>${escapeHtml(opp.name)}</b>.${dqRes.tournamentFinished ? " 🏆 Turnir yakunlandi!" : ""}`
+            );
             return true;
           }
         }
-        await sendAdminDm(`⛔ <b>${escapeHtml(part.name)}</b> (<code>${part.playerId}</code>) diskvalifikatsiya qilindi. Sabab: ${escapeHtml(reason)}`);
+        await sendAdminDm(
+          `⛔ <b>${escapeHtml(part.name)}</b> (<code>${escapeHtml(part.playerId)}</code>) ` +
+          `diskvalifikatsiya qilindi. Sabab: ${escapeHtml(reason)}`
+        );
         return true;
       }
 
@@ -1751,7 +1819,8 @@ function initTournament({ app, db, saveDb, tgApiCall, DATA_DIR, APP_URL, ADMIN_T
     getActiveTournament,
     getTourMatchByRoomCode,
     attachRoomToMatch,
-    setMpEngine
+    setMpEngine,
+    flushSync: flushTourDbSyncOnExit
   };
 }
 

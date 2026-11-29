@@ -438,6 +438,20 @@ function checkZeroBreakageAndFps(html) {
     details.push('index.html da findCombatantById yoki isRemoteMp: true topilmadi');
   }
 
+  // 9A-Modul qoidalari (API sync himoyasi, DB tozalash, Telegram HTML escape, atomik turnir DB)
+  if (!/\bsanitizeClientSyncStats\b/.test(srvCode) || !/\bsanitizeHttpUrl\b/.test(srvCode) ||
+      !/\bpruneDbEvents\b/.test(srvCode) || !/\bINVALID_CURRENCY\b/.test(srvCode) ||
+      !/escapeHtml\(\s*firstName\s*\)/.test(srvCode)) {
+    failed = true;
+    details.push('server.js da 9A xavfsizlik tekshiruvlari (sync/prune/currency/escapeHtml) to\'liq emas');
+  }
+  const tourEng = readCode('tournament_engine.js');
+  if (!/\bflushTourDbAtomic\b/.test(tourEng) || !/\bTOUR_DB_TMP_FILE\b/.test(tourEng) ||
+      !/\bALREADY_PAID\b/.test(tourEng) || !/\bflushSync\b/.test(tourEng)) {
+    failed = true;
+    details.push('tournament_engine.js da atomik DB yoki ALREADY_PAID/flushSync himoyasi topilmadi');
+  }
+
   return {
     name: '4. 60 FPS va Zero-Breakage Qoidalari',
     status: failed ? 'FAIL' : 'PASS',
@@ -445,7 +459,7 @@ function checkZeroBreakageAndFps(html) {
       ? `${details.length} ta qoidabuzarlik`
       : [
           `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0,`,
-          `PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4/5/6/7/8: OK`
+          `PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4/5/6/7/8/9A: OK`
         ].join(' '),
     details
   };
