@@ -353,12 +353,30 @@ function checkZeroBreakageAndFps(html) {
     details.push('index.html da _lowHpBannerEl yoki _proxAlertEl DOM keshi topilmadi');
   }
 
+  // 6-Modul qoidalari (0-alloc BFS, _cachedSensVal, _weaponMags, dublikat joystik himoyasi)
+  if (!/\b_bfsVisited\b/.test(html)) {
+    failed = true;
+    details.push('index.html da _bfsVisited (0-allocation BFS) topilmadi');
+  }
+  if (!/\b_cachedSensVal\b/.test(html)) {
+    failed = true;
+    details.push('index.html da _cachedSensVal (sezgirlik keshi) topilmadi');
+  }
+  if (!/\b_weaponMags\b/.test(html)) {
+    failed = true;
+    details.push('index.html da _weaponMags (qurol almashtirishda o\'q himoyasi) topilmadi');
+  }
+  if (/joystickZone\.addEventListener\(\s*['"]pointermove['"]/.test(html)) {
+    failed = true;
+    details.push('index.html da dublikat joystickZone pointermove tinglovchisi topildi');
+  }
+
   return {
     name: '4. 60 FPS va Zero-Breakage Qoidalari',
     status: failed ? 'FAIL' : 'PASS',
     summary: failed
       ? `${details.length} ta qoidabuzarlik`
-      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4/5: OK`,
+      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4/5/6: OK`,
     details
   };
 }
