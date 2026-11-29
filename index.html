@@ -13523,7 +13523,9 @@
             "            }",
             "          }",
             "        }",
-            "        if (typeof performance.clearResourceTimings === 'function') {",
+            "        if (typeof performance.clearResourceTimings === 'function' &&",
+            "            typeof performance.getEntriesByType === 'function' &&",
+            "            performance.getEntriesByType('resource').length > 120) {",
             "          performance.clearResourceTimings();",
             "        }",
             "      } catch (_) {}",
@@ -13563,9 +13565,11 @@
             const d = ev && ev.data;
             if (!d) return;
             if (d.type === 'ping') {
-              if (isEnabled && isInActiveGame()) applyPingSample(d.ms, d.rawMs, 'worker');
+              if (isEnabled && isInActiveGame() && !isMpLiveNow()) {
+                applyPingSample(d.ms, d.rawMs, 'worker');
+              }
             } else if (d.type === 'err') {
-              if (isEnabled && isInActiveGame()) markPingError();
+              if (isEnabled && isInActiveGame() && !isMpLiveNow()) markPingError();
             }
           };
           pingWorker.onerror = function() {
@@ -13588,10 +13592,17 @@
         }
       }
 
+      let _lastMpPingUiAt = 0;
+      function isMpLiveNow() {
+        return !!(window.DIGI_MP && typeof window.DIGI_MP.isActive === 'function' && window.DIGI_MP.isActive());
+      }
+
       initPingWorker();
 
       function syncWorkerState() {
-        const shouldRun = isEnabled && isInActiveGame() && !document.hidden;
+        const mpLive = isMpLiveNow();
+        const activeNow = isEnabled && isInActiveGame() && !document.hidden;
+        const shouldRun = activeNow && !mpLive;
         if (pingWorker && !useFallback) {
           if (shouldRun && !workerStarted) {
             workerStarted = true;
@@ -13603,6 +13614,13 @@
         } else if (shouldRun) {
           ensureFallbackTimer();
           pingCheckFallback();
+        }
+        if (activeNow && mpLive) {
+          const nowMs = performance.now();
+          if (nowMs - _lastMpPingUiAt >= 1500 && window._mpLastRttMs > 0) {
+            _lastMpPingUiAt = nowMs;
+            applyPingSample(window._mpLastRttMs, window._mpLastRttMs, 'mp');
+          }
         }
       }
 
@@ -13701,6 +13719,7 @@
             }
 
             positionBelowVitalBar();
+            syncWorkerState();
             frameCount = 0;
             maxSpike = 0;
             lastFpsUpdate = now;

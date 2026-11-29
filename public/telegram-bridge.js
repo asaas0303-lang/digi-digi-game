@@ -391,12 +391,14 @@
         modalWrap.classList.add('hidden');
       });
 
+      const DEFAULT_REQ_BTN = "🤝 DO'STLASHISH SO'ROVINI YUBORISH";
       document.getElementById('btnSendMutualFriendReq').addEventListener('click', async () => {
         if (!currentPreviewProfile) return;
         const statusEl = document.getElementById('tgBridgeMutualStatus');
         const btn = document.getElementById('btnSendMutualFriendReq');
         btn.disabled = true;
         btn.textContent = '⏳ Yuborilmoqda...';
+        let isBlocked = false;
 
         try {
           const res = await fetchWithTimeout('/api/tg/friend-request', {
@@ -411,6 +413,7 @@
           }, 6000);
           const data = await res.json().catch(() => ({}));
           if (data && data.error === 'BLOCKED_1_WEEK') {
+            isBlocked = true;
             statusEl.textContent = [
               `🚫 ${currentPreviewProfile.name} sizni 1 haftaga bloklagan `,
               `(${data.remDays || 7} kun qoldi). Qayta yuborib bo'lmaydi!`
@@ -429,6 +432,7 @@
           showBridgeToast('⚠️ Tarmoq xatosi! Qayta urinib ko\'ring.');
         } finally {
           btn.disabled = false;
+          if (!isBlocked) btn.textContent = DEFAULT_REQ_BTN;
         }
       });
     }
@@ -505,6 +509,17 @@
     document.getElementById('tgBridgeOtherName').textContent = friendData.name;
     document.getElementById('tgBridgeOtherId').textContent = friendData.id;
     document.getElementById('tgBridgeOtherElo').textContent = `🏆 ${friendData.elo || 1100} ELO`;
+
+    const reqBtn = document.getElementById('btnSendMutualFriendReq');
+    if (reqBtn) {
+      reqBtn.disabled = false;
+      reqBtn.textContent = "🤝 DO'STLASHISH SO'ROVINI YUBORISH";
+    }
+    const statusEl = document.getElementById('tgBridgeMutualStatus');
+    if (statusEl) {
+      statusEl.textContent = "Do'stlashish tugmasini bossangiz, ushbu o'yinchiga darhol bildirishnoma boradi!";
+      statusEl.className = 'bg-zinc-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-amber-200 font-semibold';
+    }
 
     const modal = document.getElementById('tgMutualProfileModal');
     if (modal) modal.classList.remove('hidden');
