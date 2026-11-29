@@ -1564,9 +1564,6 @@
           <span id="lobbyReadyText"></span>
           <button id="btnStartMatch" type="button"></button>
           <button data-weapon="0" class="weapon-pick-btn" type="button"></button>
-          <button data-weapon="1" class="weapon-pick-btn" type="button"></button>
-          <button data-weapon="2" class="weapon-pick-btn" type="button"></button>
-          <button data-weapon="3" class="weapon-pick-btn" type="button"></button>
           <section id="panelFriends">
             <input id="friendIdInput" type="text" />
             <button id="btnSendFriendReq" type="button"></button>
@@ -2191,7 +2188,9 @@
           <svg class="w-3 h-3 sm:w-3.5 sm:h-3.5 text-zinc-200" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="10" width="4" height="11" rx="1"/><rect x="10" y="4" width="4" height="17" rx="1"/><rect x="17" y="13" width="4" height="8" rx="1"/></svg>
           <span>K/D</span>
         </button>
-        <button id="btnInGameWeapon" class="tac-top-btn w-7 h-7 sm:w-8 sm:h-8 flex items-center justify-center text-zinc-100" title="Qurol almashtirish (1/2/3/4)">
+        <button id="btnInGameWeapon"
+          class="hidden tac-top-btn w-7 h-7 sm:w-8 sm:h-8 flex items-center justify-center text-zinc-100"
+          title="AK-47 KALASHNIKOV">
           <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 16l-4-4 4-4"/><path d="M3 12h14"/><path d="M17 8l4 4-4 4"/><path d="M21 12H7"/></svg>
         </button>
         <button id="btnExitToLobby" class="tac-top-btn w-7 h-7 sm:w-8 sm:h-8 flex items-center justify-center text-zinc-100 hover:text-red-400" title="Lobbiga qaytish">
@@ -2265,7 +2264,8 @@
 
       <!-- 4. QUROL NOMI + HARBIY SILUET -->
       <div class="flex flex-col items-center border-l border-zinc-800/90 pl-2 min-w-[58px] sm:min-w-[74px]">
-        <span id="hudWeaponName" class="text-[9px] sm:text-[10px] font-extrabold text-zinc-200 tracking-wider uppercase leading-none">M4A1-S</span>
+        <span id="hudWeaponName"
+          class="text-[9px] sm:text-[10px] font-extrabold text-zinc-200 tracking-wider uppercase leading-none">AK-47</span>
         <svg class="w-11 sm:w-14 h-3.5 text-zinc-300 mt-0.5" viewBox="0 0 64 16" fill="currentColor"><path d="M2 5h10v2h3V5h18l2-2h5v2h10v1h12v2H50v1h-9l-1 4h-3l1-4h-7l-2 5h-3l1-5h-7l-3 4h-2l1-4H12v2H2V5z"/></svg>
         <!-- Eski JS mosligi uchun yashirin elementlar -->
         <canvas id="marineFaceCanvas" width="32" height="32" class="hidden"></canvas>
@@ -2709,11 +2709,9 @@
           if (!soundEnabled || document.hidden) return;
           initAudio();
           if (!audioCtx) return;
-          if (audioCtx.state !== 'running') {
-            if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
-              audioCtx.resume().catch(function () {});
-            }
-            return;
+          if (audioCtx.state === 'closed') return;
+          if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
+            audioCtx.resume().catch(function () {});
           }
           const vol = Math.max(0.12, Math.min(1.0, distScale));
           const nowMs = performance.now();
@@ -2738,24 +2736,11 @@
             return;
           }
 
-          if (type === 'shoot_pistol') {
-            if (distScale < 0.85) {
-              // Uzoq bot otishmasi: 2 ta yengil qatlam (CPU 2x tejaladi, 3D stereo saqlanadi)
-              triggerSubPunch(190, 46, 0.08, 0.55 * vol, 0, panVal);
-              triggerNoiseLayer(whiteNoiseBuf, 'bandpass', 2200, 650, 0.10, 0.50 * vol, 0, panVal);
-            } else {
-              triggerSubPunch(195, 42, 0.09, 0.72 * vol, 0, panVal);
-              triggerNoiseLayer(whiteNoiseBuf, 'bandpass', 2400, 620, 0.11, 0.62 * vol, 0, panVal);
-              triggerNoiseLayer(brownNoiseBuf, 'lowpass', 540, 120, 0.15, 0.50 * vol, 0.01, panVal);
-            }
-          } else if (type === 'shoot_shotgun' || type === 'shoot_ak47') {
+          if (type === 'shoot_ak47' || type === 'shoot_m4a1' || type === 'shoot_pistol' ||
+              type === 'shoot_shotgun' || type === 'shoot_plasma') {
             triggerSubPunch(150, 26, 0.22, 0.88 * vol, 0, panVal);
             triggerNoiseLayer(brownNoiseBuf, 'lowpass', 720, 90, 0.30, 0.78 * vol, 0, panVal);
             triggerNoiseLayer(whiteNoiseBuf, 'bandpass', 1850, 360, 0.22, 0.68 * vol, 0, panVal);
-            triggerNoiseLayer(whiteNoiseBuf, 'bandpass', 2800, 3500, 0.06, 0.30 * vol, 0.28, panVal);
-          } else if (type === 'shoot_plasma' || type === 'shoot_m4a1') {
-            triggerSubPunch(660, 95, 0.15, 0.60 * vol, 0, panVal);
-            triggerNoiseLayer(whiteNoiseBuf, 'bandpass', 3600, 820, 0.13, 0.45 * vol, 0, panVal);
           } else if (type === 'knife_slash') {
             triggerNoiseLayer(whiteNoiseBuf, 'highpass', 3200, 1400, 0.09, 0.50 * vol, 0, panVal);
             triggerSubPunch(280, 90, 0.07, 0.38 * vol, 0.02, panVal);
@@ -3003,12 +2988,12 @@
       let selectedWeaponIdx = 0;
       let incomingRequestData = null;
 
-      // #5: Haqiqiy CS:GO Qurollari (1-o'rinda M4A1-S / AK-47 Avtomat 30/90, 115ms tez avtomatik otish bilan!)
+      // #5: Haqiqiy CS:GO Quroli (Faqat AK-47 KALASHNIKOV 30/90)
       const WEAPONS = [
-        { name: 'M4A1-S AVTOMAT', damage: 36, cooldown: 115, magSize: 30, reloadTime: 1250, spread: 0.028, color: '#fbbf24', sound: 'shoot_m4a1', isMelee: false },
-        { name: 'AK-47 KALASHNIKOV', damage: 44, cooldown: 130, magSize: 30, reloadTime: 1350, spread: 0.036, color: '#f97316', sound: 'shoot_ak47', isMelee: false },
-        { name: 'XM1014 SHOTGUN', damage: 68, cooldown: 380, magSize: 7, reloadTime: 1400, spread: 0.075, color: '#ef4444', sound: 'shoot_shotgun', isMelee: false },
-        { name: 'USP-S TO\'PPONCHA', damage: 38, cooldown: 185, magSize: 12, reloadTime: 1050, spread: 0.022, color: '#38bdf8', sound: 'shoot_pistol', isMelee: false }
+        {
+          name: 'AK-47 KALASHNIKOV', damage: 44, cooldown: 130, magSize: 30,
+          reloadTime: 1350, spread: 0.036, color: '#f97316', sound: 'shoot_ak47', isMelee: false
+        }
       ];
 
       const MAP_SIZE = 16;
@@ -3509,9 +3494,9 @@
       }
       weaponBtns.forEach(btn => {
         btn.addEventListener('click', () => {
-          selectedWeaponIdx = parseInt(btn.getAttribute('data-weapon'), 10);
-          if (player && WEAPONS[selectedWeaponIdx]) {
-            player.magAmmo = WEAPONS[selectedWeaponIdx].magSize;
+          selectedWeaponIdx = 0;
+          if (player && WEAPONS[0]) {
+            player.magAmmo = WEAPONS[0].magSize;
           }
           updateWeaponButtons();
         });
@@ -3589,7 +3574,7 @@
         damageArcs: [],
         hitMarkerTimer: 0,
         hitMarkerHeadshot: false,
-        magAmmo: 30, // #10 Magazindagi o'q (M4A1-S 30 ta)
+        magAmmo: 30, // #10 Magazindagi o'q (AK-47 30 ta)
         reserveAmmo: 90, // #10 Zaxiradagi o'q (90 ta)
         reloadingUntil: 0, // #10 Qayta o'qlash vaqti
         heGrenades: 2, // #13 Portlovchi granata
@@ -4272,11 +4257,11 @@
           if (!userStats.weaponStats[w.name]) userStats.weaponStats[w.name] = { shots: 0, kills: 0 };
           userStats.weaponStats[w.name].shots = (Number(userStats.weaponStats[w.name].shots) || 0) + 1;
         }
-        player.weaponRecoil = w.isMelee ? 12 : (selectedWeaponIdx === 2 ? 23 : 17);
-        player.recoilSide = w.isMelee ? 0 : (Math.random() - 0.5) * (selectedWeaponIdx === 2 ? 15 : 9);
-        player.shotShake = w.isMelee ? 0.35 : (selectedWeaponIdx === 2 ? 1.25 : 0.68);
-        player.recoilPitch = Math.min(0.16, (player.recoilPitch || 0) + (selectedWeaponIdx === 2 ? 0.036 : (selectedWeaponIdx === 1 ? 0.026 : 0.020)));
-        player.pumpStage = selectedWeaponIdx === 2 ? 14 : 6;
+        player.weaponRecoil = 17;
+        player.recoilSide = (Math.random() - 0.5) * 9;
+        player.shotShake = 0.68;
+        player.recoilPitch = Math.min(0.16, (player.recoilPitch || 0) + 0.026);
+        player.pumpStage = 6;
         player.muzzleFlash = w.isMelee ? 0 : 3;
         player._muzzleFlashNew = !w.isMelee;
         player.muzzleAngle = Math.floor(Math.random() * 360);
@@ -4296,7 +4281,6 @@
 
         playSound(w.sound);
         if (!w.isMelee) {
-          playSound('shell_drop');
           // #11, #22 O'ng tomonga aylanib otilib chiquvchi jez gilza!
           if (ejectedShells.length >= 24) ejectedShells.shift();
           ejectedShells.push({
@@ -4333,7 +4317,7 @@
         let bestEnemyZone = null;
         let hitFriendly = null;
 
-        const isShotgun = (selectedWeaponIdx === 2);
+        const isShotgun = false;
         const bodyHalfW = w.isMelee ? 0.42 : (isShotgun ? 0.30 : 0.23);
         const headHalfW = isShotgun ? 0.13 : 0.105;
         const legHalfW  = isShotgun ? 0.26 : 0.20;
@@ -6035,7 +6019,7 @@
             const relAngle = Math.atan2(c.y - player.y, c.x - player.x) - player.angle;
             const stereoPan = Math.sin(relAngle);
             const distGain = Math.max(0.22, 1 - Math.hypot(c.x - player.x, c.y - player.y) / 12);
-            playSound(c.team === 'red' ? 'shoot_ak47' : 'shoot_m4a1', stereoPan, distGain);
+            playSound('shoot_ak47', stereoPan, distGain);
             if (window.DIGI_SFX && soundEnabled) {
               const rDest = masterGain || (audioCtx && audioCtx.destination);
               if (targetIsPlayer) {
@@ -8861,9 +8845,6 @@
           else if (skinId === 'blood_camo') nextFilter = 'sepia(0.5) hue-rotate(-35deg) saturate(2.5)';
           else if (skinId === 'emerald_viper') nextFilter = 'hue-rotate(85deg) saturate(2.0)';
           else if (skinId === 'diamond_royal') nextFilter = 'hue-rotate(155deg) saturate(1.8) brightness(1.15)';
-          else if (selectedWeaponIdx === 1) nextFilter = 'sepia(0.32) contrast(1.12) brightness(0.95)';
-          else if (selectedWeaponIdx === 2) nextFilter = 'contrast(1.22) brightness(0.86)';
-          else if (selectedWeaponIdx === 3) nextFilter = 'hue-rotate(180deg) contrast(1.15) brightness(0.98)';
           else nextFilter = 'contrast(1.08) brightness(0.94)';
           if (nextFilter !== _lastFpsWeaponFilter) {
             _lastFpsWeaponFilter = nextFilter;
@@ -9043,7 +9024,7 @@
           _hudPrev.blue = blueScore;
           if (d.blue) d.blue.textContent = String(blueScore);
         }
-        const shortWeaponName = (w.name || 'M4A1-S').split(' ')[0];
+        const shortWeaponName = (w.name || 'AK-47').split(' ')[0];
         if (_hudPrev.weapon !== shortWeaponName) {
           _hudPrev.weapon = shortWeaponName;
           if (d.weapon) d.weapon.textContent = shortWeaponName;
@@ -10211,7 +10192,7 @@
             const relAngle = Math.atan2(data.y - player.y, data.x - player.x) - player.angle;
             const stereoPan = Math.sin(relAngle);
             const distGain = Math.max(0.22, 1 - Math.hypot(data.x - player.x, data.y - player.y) / 12);
-            playSound('shoot_pistol', stereoPan, distGain);
+            playSound('shoot_ak47', stereoPan, distGain);
           },
           onHit: (data) => {
             if (!isMpMatch || !gameRunning || !data) return;
@@ -10453,8 +10434,8 @@
       });
 
       function switchPlayerWeapon(nextIdx) {
+        if (WEAPONS.length <= 1 || nextIdx < 0 || nextIdx >= WEAPONS.length || nextIdx === selectedWeaponIdx) return;
         if (!gameRunning || player.health <= 0) return;
-        if (nextIdx < 0 || nextIdx >= WEAPONS.length || nextIdx === selectedWeaponIdx) return;
         if (!Array.isArray(player._weaponMags)) {
           player._weaponMags = WEAPONS.map(wp => wp.magSize);
         }
@@ -10523,9 +10504,6 @@
           fireWeapon();
         }
         if (code === 'Digit1') { if (e.repeat) return; switchPlayerWeapon(0); }
-        if (code === 'Digit2') { if (e.repeat) return; switchPlayerWeapon(1); }
-        if (code === 'Digit3') { if (e.repeat) return; switchPlayerWeapon(2); }
-        if (code === 'Digit4') { if (e.repeat) return; switchPlayerWeapon(3); }
       });
 
       window.addEventListener('keyup', (e) => {

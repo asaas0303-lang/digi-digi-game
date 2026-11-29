@@ -388,6 +388,23 @@ function checkZeroBreakageAndFps(html) {
     details.push('sfx-engine.js da failedAtMap/weaponsPreloaded/activeRadioGain/resetVoiceWatchdog himoyasi to\'liq emas');
   }
 
+  // AK-47 yagona qurol va haqiqiy SFX qoidalari
+  const wepMatch = html.match(/const\s+WEAPONS\s*=\s*\[([\s\S]*?)\];/);
+  if (!wepMatch || !/AK-47 KALASHNIKOV/.test(wepMatch[1]) ||
+      /M4A1-S|XM1014|USP-S/.test(wepMatch[1])) {
+    failed = true;
+    details.push('index.html WEAPONS blokida faqat AK-47 KALASHNIKOV qolishi shart');
+  }
+  if (fireMatch && /playSound\s*\(\s*['"]shell_drop['"]/.test(fireMatch[1])) {
+    failed = true;
+    details.push('fireWeapon() ichida otishdagi shell_drop olib tashlanishi shart');
+  }
+  if (!/ak47\.mp3\?v=2/.test(sfxCode) || !/headshot\.mp3/.test(sfxCode) ||
+      /(?:m4a1|shotgun|usps)\.mp3/.test(sfxCode)) {
+    failed = true;
+    details.push('sfx-engine.js da faqat ak47.mp3?v=2 va headshot.mp3 ruxsat etilgan');
+  }
+
   return {
     name: '4. 60 FPS va Zero-Breakage Qoidalari',
     status: failed ? 'FAIL' : 'PASS',
