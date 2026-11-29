@@ -5976,7 +5976,6 @@
       let threeCamera = null;
       let builtMazeRef = null;
       let lanternLights = [];
-      let dustSystem = null;
       let gunPointLight = null;
       const fighterMeshes = new Map();
       const pickupMeshes = new Map();
@@ -6817,22 +6816,6 @@
         }
         window._lanternSortDirty = true;
 
-        // 4. Havoda suzib yuruvchi chang zarralari (Dust Motes in Lantern Light)
-        const dustGeo = new THREE.BufferGeometry();
-        const dustCount = _fastSw ? 80 : (_lowMob ? 160 : 260);
-        const posArr = new Float32Array(dustCount * 3);
-        for (let i = 0; i < dustCount; i++) {
-          posArr[i * 3] = 1 + Math.random() * (MAP_SIZE - 2);
-          posArr[i * 3 + 1] = 0.1 + Math.random() * (wallHeight - 0.2);
-          posArr[i * 3 + 2] = 1 + Math.random() * (MAP_SIZE - 2);
-        }
-        dustGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
-        const dustMat = new THREE.PointsMaterial({ color: 0xffd28a, size: 0.028, transparent: true, opacity: 0.45 });
-        dustSystem = new THREE.Points(dustGeo, dustMat);
-        dustSystem.userData.isMazePart = true;
-        threeScene.add(dustSystem);
-        _owned.push(dustGeo, dustMat);
-
         builtMazeRef = currentMaze;
       }
 
@@ -7529,8 +7512,18 @@
       const _lanternTopD2 = [1e9, 1e9, 1e9, 1e9];
       let _lastLanternSortX = -999;
       let _lastLanternSortZ = -999;
+      const _visFighterPool = [];
+      for (let vi = 0; vi < 16; vi++) {
+        _visFighterPool.push({ c: null, dist: 0, screenX: 0, topY: 0, projH: 0 });
+      }
+      let _lowHpGrad = null;
+      let _lowHpGradW = 0;
+      let _lowHpGradH = 0;
 
-      function render3DScene() {
+      function render3DScene(frameDt) {
+        const nowMs = performance.now();
+        const dtSec = (typeof frameDt === 'number' && frameDt > 0 && frameDt <= 0.1) ? frameDt : 0.01667;
+        const dt60 = Math.min(2.5, Math.max(0.35, dtSec * 60));
         const w = doomCanvas.width;
         const h = doomCanvas.height;
         const halfH = Math.floor(h / 2);
@@ -7630,7 +7623,7 @@
             }
           }
 
-          const nowSec = performance.now() * 0.001;
+          const nowSec = nowMs * 0.001;
           const lightPool = window._lanternLightPool;
           if (lightPool && lightPool.length > 0 && lanternLights.length > 0) {
             const px = player.x;
@@ -7692,20 +7685,16 @@
             }
           }
 
-          if (dustSystem) {
-            dustSystem.rotation.y = nowSec * 0.02;
-          }
-
           // #2: 3D Qon sachrashi va Headshot dubulg'a uchqunlarini yangilash (Zero-Allocation Object Pool)
           if (_hitBurstPool) {
             for (let i = 0; i < _hitBurstPool.length; i++) {
               const p = _hitBurstPool[i];
               if (!p.active) continue;
-              p.ttl--;
-              p.mesh.position.x += p.vx * 0.016;
-              p.mesh.position.y += p.vy * 0.016;
-              p.mesh.position.z += p.vz * 0.016;
-              p.vy -= 4.8 * 0.016;
+              p.ttl -= dt60;
+              p.mesh.position.x += p.vx * dtSec;
+              p.mesh.position.y += p.vy * dtSec;
+              p.mesh.position.z += p.vz * dtSec;
+              p.vy -= 4.8 * dtSec;
               if (p.ttl <= 0) {
                 p.active = false;
                 p.mesh.visible = false;
@@ -7996,7 +7985,7 @@
             }
           }
 
-          const nowFxMs = performance.now();
+          const nowFxMs = nowMs;
           const dtFx = Math.min(0.05, Math.max(0.004, (nowFxMs - (window._lastFxMs || nowFxMs)) * 0.001));
           window._lastFxMs = nowFxMs;
           if (_explFlashPool) {
@@ -8097,19 +8086,21 @@
         const fov = player.adsZoom ? baseFov * 0.62 : baseFov;
 
         let aimedFighter = null;
-        const visibleFighters = [];
+        let aimedDist = 1e9;
+        let visCount = 0;
 
-        combatants.forEach(c => {
-          if (!c.alive || c.dyingProgress > 0) return;
+        for (let ci = 0; ci < combatants.length; ci++) {
+          const c = combatants[ci];
+          if (!c.alive || c.dyingProgress > 0) continue;
           const dist = Math.hypot(c.x - player.x, c.y - player.y);
-          if (dist > 11.5 || dist < 0.35) return;
+          if (dist > 11.5 || dist < 0.35) continue;
 
           let spriteAngle = Math.atan2(c.y - player.y, c.x - player.x) - player.angle;
           while (spriteAngle < -Math.PI) spriteAngle += Math.PI * 2;
           while (spriteAngle > Math.PI) spriteAngle -= Math.PI * 2;
 
-          if (Math.abs(spriteAngle) > fov * 0.65) return;
-          if (!hasLineOfSight(player.x, player.y, c.x, c.y)) return;
+          if (Math.abs(spriteAngle) > fov * 0.65) continue;
+          if (!hasLineOfSight(player.x, player.y, c.x, c.y)) continue;
           if (smokeClouds.length > 0) {
             const segDx = c.x - player.x;
             const segDy = c.y - player.y;
@@ -8120,12 +8111,14 @@
               const t = Math.max(0, Math.min(1, ((sm.x - player.x) * segDx + (sm.y - player.y) * segDy) / segLenSq));
               const cx = player.x + segDx * t;
               const cy = player.y + segDy * t;
-              if (Math.hypot(sm.x - cx, sm.y - cy) < 1.55) {
+              const sdx = sm.x - cx;
+              const sdy = sm.y - cy;
+              if (sdx * sdx + sdy * sdy < 2.4025) {
                 hiddenBySmoke = true;
                 break;
               }
             }
-            if (hiddenBySmoke) return;
+            if (hiddenBySmoke) continue;
           }
 
           let screenX = Math.floor((0.5 + spriteAngle / fov) * w);
@@ -8150,31 +8143,55 @@
           const hitHalfW = Math.max(12, projH * 0.22);
           const maxAimLockDist = (c.team === player.team) ? 11.5 : (player.adsZoom ? 9.5 : 6.8);
           if (dist <= maxAimLockDist && Math.abs(screenX - w / 2) <= hitHalfW) {
-            if (!aimedFighter || dist < Math.hypot(aimedFighter.x - player.x, aimedFighter.y - player.y)) {
+            if (!aimedFighter || dist < aimedDist) {
               aimedFighter = c;
+              aimedDist = dist;
               lastAimRatioY = Math.max(0, Math.min(1, (halfH - topY) / projH));
             }
           }
 
-          visibleFighters.push({ c, dist, screenX, topY, projH });
-        });
+          if (visCount < _visFighterPool.length) {
+            const slot = _visFighterPool[visCount++];
+            slot.c = c;
+            slot.dist = dist;
+            slot.screenX = screenX;
+            slot.topY = topY;
+            slot.projH = projH;
+          }
+        }
 
         // #9: Askarlarning ism va HP yozuvlari bir-birining ustiga chiqib ketmasligi uchun masofa bo'yicha saralash
-        visibleFighters.sort((a, b) => a.dist - b.dist);
-        const placedBoxes = [];
+        if (visCount > 1) {
+          for (let i = 1; i < visCount; i++) {
+            const key = _visFighterPool[i];
+            let j = i - 1;
+            while (j >= 0 && _visFighterPool[j].dist > key.dist) {
+              _visFighterPool[j + 1] = _visFighterPool[j];
+              j--;
+            }
+            _visFighterPool[j + 1] = key;
+          }
+        }
 
-        visibleFighters.forEach((item) => {
-          const { c, screenX, topY, projH } = item;
+        let didFighterAlpha = false;
+        for (let vi = 0; vi < visCount; vi++) {
+          const item = _visFighterPool[vi];
+          const c = item.c;
+          const screenX = item.screenX;
+          const topY = item.topY;
+          const projH = item.projH;
           const isAlly = (c.team === player.team);
           const isAimed = (aimedFighter === c);
-          if (!isAlly && item.dist > 5.4 && !isAimed) return;
-          const barAlpha = isAlly ? 0.92 : (isAimed ? 0.96 : Math.max(0.18, Math.min(0.92, 1 - (item.dist - 3.0) / 2.6)));
+          if (!isAlly && item.dist > 5.4 && !isAimed) continue;
+          const barAlpha = isAlly
+            ? 0.92
+            : (isAimed ? 0.96 : Math.max(0.18, Math.min(0.92, 1 - (item.dist - 3.0) / 2.6)));
           const barW = Math.max(26, Math.min(54, Math.floor(projH * 0.36)));
           const clampedCenterX = Math.max(barW / 2 + 24, Math.min(w - barW / 2 - 24, screenX));
-          let barY = Math.max(22, topY - 6);
+          const barY = Math.max(22, topY - 6);
 
-          doomCtx.save();
           doomCtx.globalAlpha = barAlpha;
+          didFighterAlpha = true;
           // CS:GO uslubi: Takroriy ism yozuvi chizilmaydi — faqat toza HP chizig'i (ism yagona #targetInfoLabel da!)
           const barX = Math.floor(clampedCenterX - barW / 2);
           doomCtx.fillStyle = 'rgba(0,0,0,0.85)';
@@ -8192,12 +8209,12 @@
             doomCtx.closePath();
             doomCtx.fill();
           }
-          doomCtx.restore();
-        });
+        }
+        if (didFighterAlpha) doomCtx.globalAlpha = 1;
 
         // #2: CS:GO Hitmarker (×) — Dushmanga o'q tekkanda nishon markazida aniq × belgisi chaqnaydi!
         if (player.hitMarkerTimer > 0) {
-          player.hitMarkerTimer--;
+          player.hitMarkerTimer -= dt60;
           const cx = w / 2;
           const cy = halfH;
           const isHS = player.hitMarkerHeadshot;
@@ -8220,7 +8237,7 @@
           const arcRadius = Math.min(w, h) * 0.28;
           for (let i = player.damageArcs.length - 1; i >= 0; i--) {
             const arc = player.damageArcs[i];
-            arc.ttl--;
+            arc.ttl -= dt60;
             if (arc.ttl <= 0) {
               player.damageArcs.splice(i, 1);
               continue;
@@ -8244,7 +8261,7 @@
           const cy = halfH;
           const arcRadius = Math.min(w, h) * 0.28;
           const gIndRadius = Math.max(arcRadius + 18, 66);
-          const blink = 0.55 + Math.abs(Math.sin(performance.now() * 0.018)) * 0.45;
+          const blink = 0.55 + Math.abs(Math.sin(nowMs * 0.018)) * 0.45;
           for (let gi = 0; gi < activeGrenades.length; gi++) {
             const g = activeGrenades[gi];
             if (g.kind !== 'he' || (g.ownerTeam || player.team) === player.team) continue;
@@ -8275,19 +8292,28 @@
 
         // Jon kam qolganda (<= 30% HP) ekran chetida yurak urishiga mos qizil qon pulsatsiyasi
         if (player.health > 0 && player.health <= 30) {
-          const pulse = 0.28 + Math.abs(Math.sin(performance.now() * 0.0055)) * 0.38;
-          const rGrad = doomCtx.createRadialGradient(w / 2, halfH, Math.min(w, h) * 0.25, w / 2, halfH, Math.max(w, h) * 0.65);
-          rGrad.addColorStop(0, 'rgba(220, 38, 38, 0)');
-          rGrad.addColorStop(1, `rgba(185, 28, 28, ${pulse.toFixed(2)})`);
-          doomCtx.fillStyle = rGrad;
+          if (!_lowHpGrad || _lowHpGradW !== w || _lowHpGradH !== h) {
+            _lowHpGradW = w;
+            _lowHpGradH = h;
+            _lowHpGrad = doomCtx.createRadialGradient(
+              w * 0.5, halfH, Math.min(w, h) * 0.25,
+              w * 0.5, halfH, Math.max(w, h) * 0.65
+            );
+            _lowHpGrad.addColorStop(0, 'rgba(220, 38, 38, 0)');
+            _lowHpGrad.addColorStop(1, 'rgba(185, 28, 28, 1)');
+          }
+          const pulse = 0.28 + Math.abs(Math.sin(nowMs * 0.0055)) * 0.38;
+          doomCtx.globalAlpha = pulse;
+          doomCtx.fillStyle = _lowHpGrad;
           doomCtx.fillRect(0, 0, w, h);
+          doomCtx.globalAlpha = 1;
         }
 
         // Tutun hayot sikli (ttl) va FAQAT o'yinchi tutun ichiga kirgandagi ichki parda (devor ortidan ASLO ko'rinmaydi!)
         let insideSmokeAlpha = 0;
         for (let i = smokeClouds.length - 1; i >= 0; i--) {
           const sm = smokeClouds[i];
-          sm.ttl--;
+          sm.ttl -= dt60;
           if (sm.ttl <= 0) { smokeClouds.splice(i, 1); continue; }
           const dist = Math.hypot(sm.x - player.x, sm.y - player.y);
           if (dist < 1.38 && hasLineOfSight(player.x, player.y, sm.x, sm.y)) {
@@ -8362,7 +8388,7 @@
         // 1. AAA O'q Trasseri (Tracer) va Zarba Uchqunlari (0% blur, save/restore siz, stvol uchidan)
         for (let i = bulletSparks.length - 1; i >= 0; i--) {
           const b = bulletSparks[i];
-          b.ttl--;
+          b.ttl -= dt60;
           if (b.ttl <= 0) {
             bulletSparks.splice(i, 1);
             continue;
@@ -8417,30 +8443,35 @@
         }
 
         // 2. Realistik Havoda Aylanib Tushuvchi Jez Gilzalar (Brass Shells)
-        for (let i = ejectedShells.length - 1; i >= 0; i--) {
-          const sh = ejectedShells[i];
-          sh.ttl--;
-          if (sh.ttl <= 0) {
-            ejectedShells.splice(i, 1);
-            continue;
-          }
-          sh.screenX += sh.vx;
-          sh.screenY += sh.vy;
-          sh.vy += 0.85; // Gravitatsiya kuchi
-          sh.vx *= 0.985;
-          if (sh.rot !== undefined && sh.vRot !== undefined) {
-            sh.rot += sh.vRot;
-          }
+        if (ejectedShells.length > 0) {
+          const shellDrag = Math.pow(0.985, dt60);
+          let drewShell = false;
+          for (let i = ejectedShells.length - 1; i >= 0; i--) {
+            const sh = ejectedShells[i];
+            sh.ttl -= dt60;
+            if (sh.ttl <= 0) {
+              ejectedShells.splice(i, 1);
+              continue;
+            }
+            sh.screenX += sh.vx * dt60;
+            sh.screenY += sh.vy * dt60;
+            sh.vy += 0.85 * dt60;
+            sh.vx *= shellDrag;
+            if (sh.rot !== undefined && sh.vRot !== undefined) {
+              sh.rot += sh.vRot * dt60;
+            }
 
-          doomCtx.save();
-          doomCtx.translate(sh.screenX, sh.screenY);
-          if (sh.rot) doomCtx.rotate(sh.rot);
-          // Oltinsimon jez gilza tanasi va stakani
-          doomCtx.fillStyle = '#facc15';
-          doomCtx.fillRect(-3, -1.5, 6, 3);
-          doomCtx.fillStyle = '#ca8a04';
-          doomCtx.fillRect(-3, -1.5, 1.8, 3);
-          doomCtx.restore();
+            const cosR = sh.rot ? Math.cos(sh.rot) : 1;
+            const sinR = sh.rot ? Math.sin(sh.rot) : 0;
+            doomCtx.setTransform(cosR, sinR, -sinR, cosR, sh.screenX, sh.screenY);
+            drewShell = true;
+            // Oltinsimon jez gilza tanasi va stakani
+            doomCtx.fillStyle = '#facc15';
+            doomCtx.fillRect(-3, -1.5, 6, 3);
+            doomCtx.fillStyle = '#ca8a04';
+            doomCtx.fillRect(-3, -1.5, 1.8, 3);
+          }
+          if (drewShell) doomCtx.setTransform(1, 0, 0, 1, 0, 0);
         }
 
 
@@ -8598,26 +8629,56 @@
         const cellW = mw / MAP_SIZE;
         const cellH = mh / MAP_SIZE;
 
-        minimapCtx.fillStyle = '#09090b';
-        minimapCtx.fillRect(0, 0, mw, mh);
-
-        for (let y = 0; y < MAP_SIZE; y++) {
-          for (let x = 0; x < MAP_SIZE; x++) {
-            if (currentMaze[y][x] > 0) {
-              minimapCtx.fillStyle = '#3f3f46';
-              minimapCtx.fillRect(x * cellW, y * cellH, cellW, cellH);
+        if (!window._minimapBgCanvas || window._minimapBgMazeRef !== currentMaze ||
+            window._minimapBgW !== mw || window._minimapBgH !== mh) {
+          const bg = window._minimapBgCanvas || document.createElement('canvas');
+          bg.width = mw;
+          bg.height = mh;
+          const bCtx = bg.getContext('2d');
+          bCtx.fillStyle = '#09090b';
+          bCtx.fillRect(0, 0, mw, mh);
+          bCtx.fillStyle = '#3f3f46';
+          for (let y = 0; y < MAP_SIZE; y++) {
+            for (let x = 0; x < MAP_SIZE; x++) {
+              if (currentMaze[y][x] > 0) {
+                bCtx.fillRect(x * cellW, y * cellH, cellW, cellH);
+              }
             }
           }
+          window._minimapBgCanvas = bg;
+          window._minimapBgMazeRef = currentMaze;
+          window._minimapBgW = mw;
+          window._minimapBgH = mh;
         }
+        minimapCtx.drawImage(window._minimapBgCanvas, 0, 0);
 
-        combatants.forEach(c => {
-          if (!c.alive || c.dyingProgress > 0) return;
-          const isAlly = (c.team === player.team);
-          minimapCtx.fillStyle = isAlly ? '#10b981' : '#ef4444';
-          minimapCtx.beginPath();
-          minimapCtx.arc(c.x * cellW, c.y * cellH, 3.0, 0, Math.PI * 2);
-          minimapCtx.fill();
-        });
+        minimapCtx.fillStyle = '#10b981';
+        minimapCtx.beginPath();
+        let hasAlly = false;
+        for (let i = 0; i < combatants.length; i++) {
+          const c = combatants[i];
+          if (!c.alive || c.dyingProgress > 0 || c.team !== player.team) continue;
+          const cx = c.x * cellW;
+          const cy = c.y * cellH;
+          minimapCtx.moveTo(cx + 3.0, cy);
+          minimapCtx.arc(cx, cy, 3.0, 0, Math.PI * 2);
+          hasAlly = true;
+        }
+        if (hasAlly) minimapCtx.fill();
+
+        minimapCtx.fillStyle = '#ef4444';
+        minimapCtx.beginPath();
+        let hasEnemy = false;
+        for (let i = 0; i < combatants.length; i++) {
+          const c = combatants[i];
+          if (!c.alive || c.dyingProgress > 0 || c.team === player.team) continue;
+          const cx = c.x * cellW;
+          const cy = c.y * cellH;
+          minimapCtx.moveTo(cx + 3.0, cy);
+          minimapCtx.arc(cx, cy, 3.0, 0, Math.PI * 2);
+          hasEnemy = true;
+        }
+        if (hasEnemy) minimapCtx.fill();
 
         minimapCtx.fillStyle = '#fbbf24';
         minimapCtx.beginPath();
@@ -8628,7 +8689,9 @@
         minimapCtx.lineWidth = 1.8;
         minimapCtx.beginPath();
         minimapCtx.moveTo(player.x * cellW, player.y * cellH);
-        minimapCtx.lineTo((player.x + Math.cos(player.angle) * 2.0) * cellW, (player.y + Math.sin(player.angle) * 2.0) * cellH);
+        const lx = (player.x + Math.cos(player.angle) * 2.0) * cellW;
+        const ly = (player.y + Math.sin(player.angle) * 2.0) * cellH;
+        minimapCtx.lineTo(lx, ly);
         minimapCtx.stroke();
       }
 
@@ -8758,30 +8821,44 @@
       function gameLoop(now) {
         if (!gameRunning) return;
         animFrameId = requestAnimationFrame(gameLoop);
+        if (document.hidden) {
+          lastFrameTime = now;
+          window._pcFrameMsSum = 0;
+          window._pcFrameMsCnt = 0;
+          return;
+        }
         try {
           const rawFrameMs = now - lastFrameTime;
-          if ((window._isPcDesktop || window._isPcPlatform || window._isSoftwareWebGL) && rawFrameMs > 0 && rawFrameMs < 2500) {
+          const isPcOrSw = window._isPcDesktop || window._isPcPlatform || window._isSoftwareWebGL;
+          if (isPcOrSw && rawFrameMs > 0 && rawFrameMs < 800) {
             window._pcFrameMsSum = (window._pcFrameMsSum || 0) + rawFrameMs;
             window._pcFrameMsCnt = (window._pcFrameMsCnt || 0) + 1;
-            if (window._pcFrameMsCnt >= 10) {
+            if (window._pcFrameMsCnt >= 8) {
               const avgMs = window._pcFrameMsSum / window._pcFrameMsCnt;
               window._pcFrameMsSum = 0;
               window._pcFrameMsCnt = 0;
               const curS = window._pcRenderScale || 1.0;
               if (avgMs > 85 && !window._isSoftwareWebGL) {
-                window._isSoftwareWebGL = true;
-                window._pcRenderScale = 0.45;
-                window._lastThreeVpW = 0;
-                window._lastThreeVpH = 0;
-                if (threeRenderer) {
-                  threeRenderer.toneMapping = THREE.NoToneMapping;
-                  threeRenderer.setPixelRatio(1);
+                window._pcSlowStreak = (window._pcSlowStreak || 0) + 1;
+                if (window._pcSlowStreak >= 2) {
+                  window._pcSlowStreak = 0;
+                  window._isSoftwareWebGL = true;
+                  window._pcRenderScale = 0.45;
+                  window._lastThreeVpW = 0;
+                  window._lastThreeVpH = 0;
+                  if (threeRenderer) {
+                    threeRenderer.toneMapping = THREE.NoToneMapping;
+                    threeRenderer.setPixelRatio(1);
+                  }
+                  builtMazeRef = null;
                 }
-                builtMazeRef = null;
-              } else if (avgMs > 50 && curS > 0.36) {
-                window._pcRenderScale = Math.max(0.36, +(curS * 0.78).toFixed(2));
-                window._lastThreeVpW = 0;
-                window._lastThreeVpH = 0;
+              } else {
+                if (avgMs <= 75) window._pcSlowStreak = 0;
+                if (avgMs > 50 && curS > 0.36) {
+                  window._pcRenderScale = Math.max(0.36, +(curS * 0.78).toFixed(2));
+                  window._lastThreeVpW = 0;
+                  window._lastThreeVpH = 0;
+                }
               }
             }
           }
@@ -8800,14 +8877,31 @@
             updatePlayerMovement(dt);
             updateCombatantsAI(dt);
           }
-          render3DScene();
-          if (window._frameTick % 3 === 0) {
+          render3DScene(dt);
+          const mmStep = (window._isSoftwareWebGL || window._mobileLowEndMode) ? 5 : 3;
+          if (window._frameTick % mmStep === 0) {
             renderMinimap();
           }
           updateHud();
         } catch (err) {
-          console.error('Frame error:', err);
+          const errNow = performance.now();
+          if (!window._lastFrameErrLog || errNow - window._lastFrameErrLog > 2000) {
+            window._lastFrameErrLog = errNow;
+            console.error('Frame error:', err);
+          }
         }
+      }
+
+      if (!window._digiGameLoopVisBound) {
+        window._digiGameLoopVisBound = true;
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) {
+            lastFrameTime = performance.now();
+            window._pcFrameMsSum = 0;
+            window._pcFrameMsCnt = 0;
+            window._pcSlowStreak = 0;
+          }
+        });
       }
 
       // ==================== PUBG / STANDOFF 2 YONBOSH (LANDSCAPE) REJIM DVIGATELI ====================

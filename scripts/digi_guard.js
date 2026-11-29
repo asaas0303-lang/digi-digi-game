@@ -282,10 +282,14 @@ function checkZeroBreakageAndFps(html) {
     details.push('initThreeEngine ichida antialias qattiq true emas, antialias: _useAA bo\'lishi shart');
   }
 
-  // 2-Modul qoidalari (VRAM tozalash, chiroq keshi, M67 himoyasi, tekstura keshi)
-  if (!/_owned\.push\([^)]*\bdustGeo\b/.test(html)) {
+  // 2-Modul qoidalari (chang o'chirilgani, inst VRAM, chiroq keshi, M67 himoyasi, tekstura keshi)
+  if (/\bdustSystem\b/.test(html)) {
     failed = true;
-    details.push('index.html da dustGeo _owned ichida topilmadi (VRAM sizishi xavfi)');
+    details.push('index.html da o\'chirilgan dustSystem (chang zarralari) qayta topildi');
+  }
+  if (!/_owned\.push\(\s*inst\s*\)/.test(html)) {
+    failed = true;
+    details.push('addInstancedBatch ichida _owned.push(inst) topilmadi');
   }
   if (!/\b_lanternTopIdx\b/.test(html)) {
     failed = true;
@@ -300,12 +304,31 @@ function checkZeroBreakageAndFps(html) {
     details.push('index.html da _cachedMazeTextures tekstura keshi topilmadi');
   }
 
+  // 3-Modul qoidalari (2D overlay zero-allocation pool, HP<=30 kesh, minimap kesh, hidden-tab himoyasi)
+  if (!/\b_visFighterPool\b/.test(html)) {
+    failed = true;
+    details.push('index.html da _visFighterPool (2D overlay zero-allocation pool) topilmadi');
+  }
+  if (!/\b_lowHpGrad\b/.test(html)) {
+    failed = true;
+    details.push('index.html da _lowHpGrad (HP<=30 gradyent keshi) topilmadi');
+  }
+  if (!/\b_minimapBgCanvas\b/.test(html)) {
+    failed = true;
+    details.push('index.html da _minimapBgCanvas (statik minimap offscreen keshi) topilmadi');
+  }
+  const gameLoopMatch = html.match(/function\s+gameLoop\s*\(\s*now\s*\)\s*\{([\s\S]*?)render3DScene\s*\(/);
+  if (!gameLoopMatch || !/document\.hidden/.test(gameLoopMatch[1])) {
+    failed = true;
+    details.push('gameLoop ichida document.hidden pauza himoyasi topilmadi');
+  }
+
   return {
     name: '4. 60 FPS va Zero-Breakage Qoidalari',
     status: failed ? 'FAIL' : 'PASS',
     summary: failed
       ? `${details.length} ta qoidabuzarlik`
-      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0, Mod1/2: OK`,
+      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3: OK`,
     details
   };
 }
