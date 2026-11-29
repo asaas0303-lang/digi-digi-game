@@ -21,7 +21,24 @@
   let _lastInvoker = null;
   let _lastModalRenderSig = '';
   let _waitingMatch = null; // { roomCode, matchId, roundName, oppName, oppElo, noShowDeadlineAt }
+  let _tourToastTimer = null;
   const _payoutDraft = { cardNumber: '', holderName: '', phone: '' };
+
+  function fetchWithTimeout(url, options, timeoutMs) {
+    const ms = timeoutMs || 7000;
+    const opts = options ? Object.assign({}, options) : {};
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      opts.signal = AbortSignal.timeout(ms);
+      return fetch(url, opts);
+    }
+    if (typeof AbortController !== 'undefined') {
+      const ctrl = new AbortController();
+      const tId = setTimeout(() => ctrl.abort(), ms);
+      opts.signal = ctrl.signal;
+      return fetch(url, opts).finally(() => clearTimeout(tId));
+    }
+    return fetch(url, opts);
+  }
 
   function esc(str) {
     return String(str == null ? '' : str)
@@ -169,7 +186,11 @@
       if (te) te.textContent = emoji;
       tm.textContent = msg;
       tb.classList.remove('hidden');
-      setTimeout(() => tb.classList.add('hidden'), 3200);
+      if (_tourToastTimer) clearTimeout(_tourToastTimer);
+      _tourToastTimer = setTimeout(() => {
+        tb.classList.add('hidden');
+        _tourToastTimer = null;
+      }, 3200);
     }
   }
 
@@ -1166,7 +1187,7 @@
         renderModalContent(true);
         try {
           const id = getMyIdentity();
-          const res = await fetch('/api/tour/payout', {
+          const res = await fetchWithTimeout('/api/tour/payout', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1176,7 +1197,7 @@
               holderName: cleanHolder,
               phone: cleanPhone
             })
-          });
+          }, 7000);
           const data = await res.json();
           if (data && data.ok) {
             _payoutDraft.cardNumber = '';
@@ -1259,11 +1280,11 @@
     _actionBusy = true;
     renderModalContent(true);
     try {
-      const res = await fetch('/api/tour/check-channel', {
+      const res = await fetchWithTimeout('/api/tour/check-channel', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ playerId: id.playerId, tgId: id.tgId })
-      });
+      }, 7000);
       const data = await res.json();
       if (data && data.isMember) {
         _subWarning = false;
@@ -1294,7 +1315,7 @@
     renderModalContent(true);
     try {
       const refBy = getStoredRefBy(id.playerId);
-      const res = await fetch('/api/tour/register', {
+      const res = await fetchWithTimeout('/api/tour/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1305,7 +1326,7 @@
           photoUrl: id.photoUrl,
           refBy
         })
-      });
+      }, 7000);
       const data = await res.json();
       if (res.ok && data && data.ok) {
         _subWarning = false;
@@ -1333,11 +1354,11 @@
     _statusNotice = null;
     renderModalContent(true);
     try {
-      const res = await fetch('/api/tour/checkin', {
+      const res = await fetchWithTimeout('/api/tour/checkin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ playerId: id.playerId, tgId: id.tgId })
-      });
+      }, 7000);
       const data = await res.json();
       if (res.ok && data && data.ok) {
         _statusNotice = { type: 'ok', text: '🔥 Check-In tasdiqlandi! Setka ochilishini kuting.' };
@@ -1364,7 +1385,7 @@
       if (id.playerId) qs.set('playerId', id.playerId);
       if (id.tgId) qs.set('tgId', id.tgId);
       qs.set('_t', String(Date.now()));
-      const res = await fetch('/api/tour/state?' + qs.toString());
+      const res = await fetchWithTimeout('/api/tour/state?' + qs.toString(), null, 7000);
       if (res.ok) {
         const data = await res.json();
         if (data && data.ok) {
@@ -1425,11 +1446,11 @@
     _statusNotice = null;
     renderModalContent(true);
     try {
-      const res = await fetch('/api/tour/enter-match', {
+      const res = await fetchWithTimeout('/api/tour/enter-match', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ playerId: id.playerId, tgId: id.tgId, name: id.name })
-      });
+      }, 7000);
       const data = await res.json();
       if (!res.ok || !data || !data.ok || !data.roomCode) {
         _statusNotice = { type: 'err', text: (data && data.error) || 'Jang xonasini ochib bo\'lmadi.' };
@@ -1490,7 +1511,10 @@
   }
 
   function tickSecond() {
-    if (document.hidden || isGameBusy() || !isLobbyVisible()) return;
+    if (document.hidden) return;
+    const gv = document.getElementById('gameView');
+    if (gv && !gv.classList.contains('hidden') && gv.style.display !== 'none') return;
+    if (isGameBusy() || !isLobbyVisible()) return;
     const active = _state && _state.active;
 
     if (active && (active.status === 'registration' || active.status === 'checkin')) {

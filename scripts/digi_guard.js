@@ -452,6 +452,24 @@ function checkZeroBreakageAndFps(html) {
     details.push('tournament_engine.js da atomik DB yoki ALREADY_PAID/flushSync himoyasi topilmadi');
   }
 
+  // 9B-Modul qoidalari (Frontend XSS, listener sizishi va fetch timeout)
+  const giftsUi = readCode('gifts-ui.js');
+  if (!/\bescHtml\b/.test(giftsUi) || !/\bsafeImgUrl\b/.test(giftsUi) ||
+      !/\bfetchWithTimeout\b/.test(giftsUi) || !/\b_digiDragBound\b/.test(giftsUi)) {
+    failed = true;
+    details.push('gifts-ui.js da 9B himoyalari (escHtml/safeImgUrl/fetchWithTimeout/_digiDragBound) topilmadi');
+  }
+  const tourUi = readCode('tournament-ui.js');
+  if (!/\bfetchWithTimeout\b/.test(tourUi) || !/\b_tourToastTimer\b/.test(tourUi)) {
+    failed = true;
+    details.push('tournament-ui.js da 9B himoyalari (fetchWithTimeout/_tourToastTimer) topilmadi');
+  }
+  const weeklyUi = readCode('weekly-champion.js');
+  if (!/\b_weeklyChampInFlight\b/.test(weeklyUi) || /onerror="this\.parentNode\.innerHTML/.test(weeklyUi)) {
+    failed = true;
+    details.push('weekly-champion.js da _weeklyChampInFlight yo\'q yoki inline onerror saqlanib qolgan');
+  }
+
   return {
     name: '4. 60 FPS va Zero-Breakage Qoidalari',
     status: failed ? 'FAIL' : 'PASS',
@@ -459,7 +477,7 @@ function checkZeroBreakageAndFps(html) {
       ? `${details.length} ta qoidabuzarlik`
       : [
           `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0,`,
-          `PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4/5/6/7/8/9A: OK`
+          `PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4/5/6/7/8/9A/9B: OK`
         ].join(' '),
     details
   };

@@ -5,9 +5,42 @@
 (function () {
   'use strict';
 
+  function escHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function safeImgUrl(raw) {
+    const u = String(raw || '').trim();
+    if (!u || /[<>"'`\s]/.test(u)) return '';
+    return (/^https?:\/\//i.test(u) || u.startsWith('/')) ? u : '';
+  }
+
+  function fetchWithTimeout(url, options, timeoutMs) {
+    const ms = timeoutMs || 7000;
+    const opts = options ? Object.assign({}, options) : {};
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      opts.signal = AbortSignal.timeout(ms);
+      return fetch(url, opts);
+    }
+    if (typeof AbortController !== 'undefined') {
+      const ctrl = new AbortController();
+      const tId = setTimeout(() => ctrl.abort(), ms);
+      opts.signal = ctrl.signal;
+      return fetch(url, opts).finally(() => clearTimeout(tId));
+    }
+    return fetch(url, opts);
+  }
+
   // 1. STATIK KONSTANTALAR VA VERSİYALASH
   const GIFT_IMG_VER = '20261124_10';
   let _pendingGiftRecipient = null;
+  let _giftActionInFlight = false;
+  let _giftTransferInFlight = false;
   const GIFT_IMG_EXT = 'webp';
 
   function getGiftImageUrl(giftId) {
@@ -162,14 +195,21 @@
       if (!existingBanner) {
         const b = document.createElement('div');
         b.id = 'giftShopRecipientBanner';
-        b.className = 'w-full bg-gradient-to-r from-sky-950/90 to-blue-950/90 border border-sky-400/60 rounded-xl px-3 py-2 flex items-center justify-between text-xs text-sky-200 mb-2 shadow-lg';
+        b.className = 'w-full bg-gradient-to-r from-sky-950/90 to-blue-950/90 border ' +
+          'border-sky-400/60 rounded-xl px-3 py-2 flex items-center justify-between ' +
+          'text-xs text-sky-200 mb-2 shadow-lg';
+        const recName = escHtml(_pendingGiftRecipient.name || _pendingGiftRecipient.id);
         b.innerHTML = `
           <div class="flex items-center gap-2 truncate">
             <span class="text-base">✈️</span>
-            <span class="font-bold text-white truncate">Qabul qiluvchi: <span class="text-sky-300 font-extrabold">${escapeHtml(_pendingGiftRecipient.name || _pendingGiftRecipient.id)}</span></span>
+            <span class="font-bold text-white truncate">
+              Qabul qiluvchi: <span class="text-sky-300 font-extrabold">${recName}</span>
+            </span>
             <span class="text-[10.5px] text-slate-300 hidden sm:inline">— sovg'ani tanlang</span>
           </div>
-          <button type="button" id="btnCancelPendingRecipient" class="text-slate-400 hover:text-white px-2 py-0.5 rounded-lg text-xs font-bold shrink-0" title="Bekor qilish">✕</button>
+          <button type="button" id="btnCancelPendingRecipient"
+                  class="text-slate-400 hover:text-white px-2 py-0.5 rounded-lg text-xs font-bold shrink-0"
+                  title="Bekor qilish">✕</button>
         `;
         const tabsBox = document.getElementById('giftShopTabs');
         if (tabsBox && tabsBox.parentElement) {
@@ -225,31 +265,41 @@
         priceHtml = `<span class="text-cyan-300 font-mono font-extrabold text-[10px] flex items-center gap-0.5">💎 ${gift.price}</span>`;
       }
 
+      const safeName = escHtml(gift.name);
+      const safeGlow = escHtml(gift.glow || '#f59e0b');
       const card = document.createElement('div');
-      card.className = `relative rounded-xl p-1.5 flex flex-col justify-between gap-1 cursor-pointer active:scale-95 transition-all duration-150 select-none bg-gradient-to-b from-slate-900/90 to-slate-950 border ${rarity.border} hover:border-sky-400/70`;
+      card.className = 'relative rounded-xl p-1.5 flex flex-col justify-between gap-1 cursor-pointer ' +
+        'active:scale-95 transition-all duration-150 select-none bg-gradient-to-b from-slate-900/90 ' +
+        `to-slate-950 border ${rarity.border} hover:border-sky-400/70`;
 
       card.innerHTML = `
         <!-- Tepada: Nomi va Nodirlik belgisi -->
         <div class="flex items-center justify-between gap-1 min-w-0">
-          <span class="text-[10.5px] font-bold text-white truncate" title="${gift.name}">${gift.name}</span>
-          <span class="text-[7.5px] font-bold px-1.5 py-0.2 rounded-full uppercase shrink-0 ${rarity.badge}">${rarity.name}</span>
+          <span class="text-[10.5px] font-bold text-white truncate" title="${safeName}">${safeName}</span>
+          <span class="text-[7.5px] font-bold px-1.5 py-0.2 rounded-full uppercase shrink-0 ${rarity.badge}">
+            ${escHtml(rarity.name)}
+          </span>
         </div>
 
         <!-- O'rtada: Ixcham Seamless 3D Rasm Sahna (74px) -->
-        <div class="h-[74px] w-full flex items-center justify-center relative overflow-hidden rounded-lg bg-[#050914]" style="box-shadow: inset 0 2px 10px rgba(0,0,0,0.85);">
-          <div class="absolute inset-0 pointer-events-none" style="background: radial-gradient(circle at 50% 50%, ${gift.glow}2e 0%, transparent 74%);"></div>
-          
-          <img src="${imgUrl}" 
-               alt="${gift.name}" 
+        <div class="h-[74px] w-full flex items-center justify-center relative overflow-hidden rounded-lg bg-[#050914]"
+             style="box-shadow: inset 0 2px 10px rgba(0,0,0,0.85);">
+          <div class="absolute inset-0 pointer-events-none"
+               style="background: radial-gradient(circle at 50% 50%, ${safeGlow}2e 0%, transparent 74%);"></div>
+
+          <img src="${escHtml(imgUrl)}"
+               alt="${safeName}"
                class="max-h-[70px] max-w-[70px] scale-[1.08] object-contain relative z-10 transition-transform duration-200"
-               style="-webkit-mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%); mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%);"
-               loading="lazy" 
-               decoding="async" 
-               draggable="false"
-               onerror="this.onerror=null; this.parentElement.innerHTML='<span class=\\'text-2xl select-none\\'>${gift.icon}</span>';" />
+               style="-webkit-mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%);
+                      mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%);"
+               loading="lazy"
+               decoding="async"
+               draggable="false" />
 
           ${ownedCount > 0 ? `
-            <span class="absolute bottom-1 right-1 z-20 text-[8.5px] font-mono font-bold bg-emerald-950/90 text-emerald-300 border border-emerald-500/50 px-1.5 py-0.2 rounded-full shadow">
+            <span class="absolute bottom-1 right-1 z-20 text-[8.5px] font-mono font-bold
+                         bg-emerald-950/90 text-emerald-300 border border-emerald-500/50
+                         px-1.5 py-0.2 rounded-full shadow">
               x${ownedCount}
             </span>
           ` : ''}
@@ -258,9 +308,24 @@
         <!-- Pastda: Narx va Obro' -->
         <div class="flex items-center justify-between gap-1 pt-0.5 border-t border-white/5 text-[9px]">
           <div class="min-w-0 truncate">${priceHtml}</div>
-          <span class="text-amber-400 font-mono font-bold shrink-0 text-[8.5px]">👑 +${(gift.prestige || 0).toLocaleString('en-US')}</span>
+          <span class="text-amber-400 font-mono font-bold shrink-0 text-[8.5px]">
+            👑 +${(gift.prestige || 0).toLocaleString('en-US')}
+          </span>
         </div>
       `;
+
+      const giftImgEl = card.querySelector('img');
+      if (giftImgEl) {
+        giftImgEl.addEventListener('error', () => {
+          const sp = document.createElement('span');
+          sp.className = 'text-2xl select-none';
+          sp.textContent = gift.icon || '🎁';
+          if (giftImgEl.parentElement) {
+            giftImgEl.parentElement.textContent = '';
+            giftImgEl.parentElement.appendChild(sp);
+          }
+        });
+      }
 
       card.addEventListener('click', () => {
         openGiftDetailModal(gift.id, _pendingGiftRecipient);
@@ -325,22 +390,36 @@
           else if (item.fromName) sourceText = `👤 Kimdan: ${item.fromName}`;
           else sourceText = '🛒 Do\'kondan xarid';
 
+          const safeOwnedName = escHtml(giftObj.name);
+          const safeOwnedGlow = escHtml(giftObj.glow || '#f59e0b');
+          const safeRecBtn = _pendingGiftRecipient
+            ? `${escHtml(_pendingGiftRecipient.name || _pendingGiftRecipient.id)} ga hadya qilish`
+            : 'Hadya qilish';
           card.innerHTML = `
             <div class="flex items-center justify-between gap-1 min-w-0">
-              <span class="text-[10.5px] font-bold text-white truncate" title="${giftObj.name}">${giftObj.name}</span>
-              <span class="text-[7.5px] font-bold px-1.5 py-0.2 rounded-full uppercase shrink-0 ${rarity.badge}">${rarity.name}</span>
+              <span class="text-[10.5px] font-bold text-white truncate" title="${safeOwnedName}">
+                ${safeOwnedName}
+              </span>
+              <span class="text-[7.5px] font-bold px-1.5 py-0.2 rounded-full uppercase shrink-0 ${rarity.badge}">
+                ${escHtml(rarity.name)}
+              </span>
             </div>
             <div class="h-[74px] w-full flex items-center justify-center relative overflow-hidden rounded-lg bg-[#050914]">
-              <div class="absolute inset-0 pointer-events-none" style="background: radial-gradient(circle at 50% 50%, ${giftObj.glow}2e 0%, transparent 74%);"></div>
-              <img src="${imgUrl}" alt="${giftObj.name}" class="max-h-[70px] max-w-[70px] scale-[1.08] object-contain relative z-10" style="-webkit-mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%); mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%);" />
+              <div class="absolute inset-0 pointer-events-none"
+                   style="background: radial-gradient(circle at 50% 50%, ${safeOwnedGlow}2e 0%, transparent 74%);"></div>
+              <img src="${escHtml(imgUrl)}" alt="${safeOwnedName}"
+                   class="max-h-[70px] max-w-[70px] scale-[1.08] object-contain relative z-10"
+                   style="-webkit-mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%);
+                          mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%);" />
             </div>
             <div class="space-y-1 pt-0.5 border-t border-white/5 text-[9px]">
               <div class="flex items-center justify-between text-amber-300 font-mono font-bold">
                 <span>👑 +${(item.prestige || giftObj.prestige || 0).toLocaleString('en-US')}</span>
-                <span class="text-[8px] text-slate-400 font-sans truncate max-w-[85px]">${sourceText}</span>
+                <span class="text-[8px] text-slate-400 font-sans truncate max-w-[85px]">${escHtml(sourceText)}</span>
               </div>
-              <button type="button" class="btn-owned-transfer ios-btn-blue w-full py-1 text-[9.5px] font-bold rounded-lg mt-0.5 cursor-pointer">
-                ✈️ ${_pendingGiftRecipient ? `${escapeHtml(_pendingGiftRecipient.name || _pendingGiftRecipient.id)} ga hadya qilish` : 'Hadya qilish'}
+              <button type="button"
+                      class="btn-owned-transfer ios-btn-blue w-full py-1 text-[9.5px] font-bold rounded-lg mt-0.5 cursor-pointer">
+                ✈️ ${safeRecBtn}
               </button>
             </div>
           `;
@@ -615,7 +694,8 @@
     const stage = document.getElementById('giftDetailStage');
     const card = document.getElementById('giftDetail3DCard');
     const sheen = document.getElementById('giftDetailSheen');
-    if (!stage || !card) return;
+    if (!stage || !card || stage._digiDragBound) return;
+    stage._digiDragBound = true;
 
     let isPointerDown = false;
 
@@ -737,15 +817,19 @@
       item.className = `p-1.5 rounded-lg flex items-center justify-between cursor-pointer transition select-none ${isSel ? 'bg-sky-950/90 border border-sky-400 shadow-sm' : 'bg-slate-900/60 hover:bg-slate-800/80 border border-transparent'}`;
       item.innerHTML = `
         <div class="flex items-center gap-1.5 min-w-0">
-          <span class="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center text-[10px]">${isSel ? '✅' : '👤'}</span>
+          <span class="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center text-[10px]">
+            ${isSel ? '✅' : '👤'}
+          </span>
           <div class="min-w-0 leading-tight">
-            <span class="font-bold text-white truncate block max-w-[120px]">${p.name || p.username || p.id}</span>
-            <span class="text-[8px] text-slate-400 font-mono">${p.id} • Lv.${p.level || 1}</span>
+            <span class="font-bold text-white truncate block max-w-[120px]">
+              ${escHtml(p.name || p.username || p.id)}
+            </span>
+            <span class="text-[8px] text-slate-400 font-mono">${escHtml(p.id)} • Lv.${Number(p.level) || 1}</span>
           </div>
         </div>
         <div class="text-right shrink-0">
           <span class="text-[9px] font-mono text-amber-300 block">👑 ${prestigeFormatted}</span>
-          <span class="text-[8px] text-sky-400 font-mono">${p.elo || 1000} ELO</span>
+          <span class="text-[8px] text-sky-400 font-mono">${Number(p.elo) || 1000} ELO</span>
         </div>
       `;
       item.addEventListener('click', (e) => {
@@ -772,7 +856,7 @@
     list.innerHTML = '<div class="py-2 text-center text-slate-400 text-[10px]">O\'yinchilar qidirilmoqda...</div>';
 
     const me = getCurrentPlayerIdentity();
-    fetch('/api/tg/directory?myId=' + encodeURIComponent(me.id))
+    fetchWithTimeout('/api/tg/directory?myId=' + encodeURIComponent(me.id), null, 7000)
       .then(res => res.json())
       .then(data => {
         _giftRecipientsCache = data || {};
@@ -898,6 +982,7 @@
 
   // Sotib olish yoki Yuborish API chaqiruvi (POST /api/tg/gifts/buy)
   function handleGiftActionSubmit() {
+    if (_giftActionInFlight) return;
     const catalog = getGiftsCatalog();
     const gift = catalog.find(g => g.id === _currentGiftId);
     if (!gift) return;
@@ -940,6 +1025,7 @@
       }
     }
 
+    _giftActionInFlight = true;
     btn.disabled = true;
     const oldText = btn.innerHTML;
     btn.innerHTML = '⏳ Bajarilmoqda...';
@@ -953,13 +1039,14 @@
       note: note
     };
 
-    fetch('/api/tg/gifts/buy', {
+    fetchWithTimeout('/api/tg/gifts/buy', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
-    })
+    }, 7000)
     .then(res => res.json())
     .then(data => {
+      _giftActionInFlight = false;
       btn.disabled = false;
       btn.innerHTML = oldText;
 
@@ -997,6 +1084,7 @@
       }
     })
     .catch(err => {
+      _giftActionInFlight = false;
       btn.disabled = false;
       btn.innerHTML = oldText;
       console.error('Gift buy error:', err);
@@ -1481,7 +1569,7 @@ To'lov rekvizitlarini yuborsangiz, chekni tashlayman.`;
     }
 
     // Serverdan o'yinchi kolleksiyasini yuklash
-    fetch('/api/tg/gifts/player/' + encodeURIComponent(targetId))
+    fetchWithTimeout('/api/tg/gifts/player/' + encodeURIComponent(targetId), null, 7000)
       .then(res => res.json())
       .then(data => {
         if (data && data.ok) {
@@ -1510,10 +1598,21 @@ To'lov rekvizitlarini yuborsangiz, chekni tashlayman.`;
     document.getElementById('collecUserCount').textContent = `🎁 ${gifts.length} ta`;
 
     const avatarBox = document.getElementById('collecUserAvatarBox');
-    if (p.photoUrl) {
-      avatarBox.innerHTML = `<img src="${p.photoUrl}" alt="Avatar" class="w-full h-full object-cover" />`;
-    } else {
-      avatarBox.textContent = (p.name || 'U').charAt(0).toUpperCase();
+    const safeAvatar = safeImgUrl(p.photoUrl);
+    if (avatarBox) {
+      avatarBox.textContent = '';
+      if (safeAvatar) {
+        const avImg = document.createElement('img');
+        avImg.src = safeAvatar;
+        avImg.alt = 'Avatar';
+        avImg.className = 'w-full h-full object-cover';
+        avImg.onerror = () => {
+          avatarBox.textContent = (p.name || 'U').charAt(0).toUpperCase();
+        };
+        avatarBox.appendChild(avImg);
+      } else {
+        avatarBox.textContent = (p.name || 'U').charAt(0).toUpperCase();
+      }
     }
 
     const grid = document.getElementById('playerCollectionGrid');
@@ -1579,25 +1678,36 @@ To'lov rekvizitlarini yuborsangiz, chekni tashlayman.`;
         sourceText = '🛒 Do\'kondan xarid';
       }
 
+      const safeCName = escHtml(giftObj.name);
+      const safeCGlow = escHtml(giftObj.glow || '#f59e0b');
+      const safeCSrc = escHtml(sourceText);
+      const safeCNote = item.note ? escHtml(item.note) : '';
       card.innerHTML = `
         <div class="flex items-center justify-between gap-1 min-w-0">
-          <span class="text-[10.5px] font-bold text-white truncate" title="${giftObj.name}">${giftObj.name}</span>
-          <span class="text-[7.5px] font-bold px-1.5 py-0.2 rounded-full uppercase shrink-0 ${rarity.badge}">${rarity.name}</span>
+          <span class="text-[10.5px] font-bold text-white truncate" title="${safeCName}">${safeCName}</span>
+          <span class="text-[7.5px] font-bold px-1.5 py-0.2 rounded-full uppercase shrink-0 ${rarity.badge}">
+            ${escHtml(rarity.name)}
+          </span>
         </div>
 
         <div class="h-[74px] w-full flex items-center justify-center relative overflow-hidden rounded-lg bg-[#050914]">
-          <div class="absolute inset-0 pointer-events-none" style="background: radial-gradient(circle at 50% 50%, ${giftObj.glow}2e 0%, transparent 74%);"></div>
-          <img src="${imgUrl}" alt="${giftObj.name}" class="max-h-[70px] max-w-[70px] scale-[1.08] object-contain relative z-10" style="-webkit-mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%); mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%);" />
+          <div class="absolute inset-0 pointer-events-none"
+               style="background: radial-gradient(circle at 50% 50%, ${safeCGlow}2e 0%, transparent 74%);"></div>
+          <img src="${escHtml(imgUrl)}" alt="${safeCName}"
+               class="max-h-[70px] max-w-[70px] scale-[1.08] object-contain relative z-10"
+               style="-webkit-mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%);
+                      mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%);" />
         </div>
 
         <div class="space-y-1 pt-0.5 border-t border-white/5 text-[9px]">
           <div class="flex items-center justify-between text-amber-300 font-mono font-bold">
             <span>👑 +${(item.prestige || giftObj.prestige || 0).toLocaleString('en-US')}</span>
-            <span class="text-[8px] text-slate-400 font-sans truncate max-w-[90px]">${sourceText}</span>
+            <span class="text-[8px] text-slate-400 font-sans truncate max-w-[90px]">${safeCSrc}</span>
           </div>
-          ${item.note ? `<p class="text-[8.5px] text-sky-200 italic truncate" title="${item.note}">"${item.note}"</p>` : ''}
+          ${safeCNote ? `<p class="text-[8.5px] text-sky-200 italic truncate" title="${safeCNote}">"${safeCNote}"</p>` : ''}
           ${isSelf ? `
-            <button type="button" class="btn-transfer-gift ios-btn-blue w-full py-1 text-[9px] font-bold rounded-lg mt-0.5">
+            <button type="button"
+                    class="btn-transfer-gift ios-btn-blue w-full py-1 text-[9px] font-bold rounded-lg mt-0.5">
               ✈️ Hadya qilish
             </button>
           ` : ''}
@@ -1695,8 +1805,10 @@ To'lov rekvizitlarini yuborsangiz, chekni tashlayman.`;
         <div class="flex items-center gap-1.5 min-w-0">
           <span class="text-xs">${isSel ? '✅' : '👤'}</span>
           <div class="min-w-0 leading-tight">
-            <span class="font-bold text-white truncate block max-w-[110px]">${p.name || p.username || p.id}</span>
-            <span class="text-[8px] text-slate-400 font-mono">${p.id}</span>
+            <span class="font-bold text-white truncate block max-w-[110px]">
+              ${escHtml(p.name || p.username || p.id)}
+            </span>
+            <span class="text-[8px] text-slate-400 font-mono">${escHtml(p.id)}</span>
           </div>
         </div>
         <span class="text-[9px] font-mono font-bold text-amber-300">👑 ${(p.prestige || 0).toLocaleString('en-US')}</span>
@@ -1747,7 +1859,8 @@ To'lov rekvizitlarini yuborsangiz, chekni tashlayman.`;
     const prestige = item.prestige || giftObj.prestige || 0;
     if (nameLabel) {
       // TEXNIK UID YOZILMASIN! Faqat sovg'a nomi va Obro'
-      nameLabel.innerHTML = `${giftObj.icon || '🎁'} ${giftName} <span class="text-sky-300 ml-1">👑 +${prestige.toLocaleString('en-US')}</span>`;
+      nameLabel.innerHTML = `${escHtml(giftObj.icon || '🎁')} ${escHtml(giftName)} ` +
+        `<span class="text-sky-300 ml-1">👑 +${prestige.toLocaleString('en-US')}</span>`;
     }
     if (previewImg) {
       previewImg.src = getGiftImageUrl(giftObj.id || item.giftId);
@@ -1764,7 +1877,7 @@ To'lov rekvizitlarini yuborsangiz, chekni tashlayman.`;
     } else {
       if (list) list.innerHTML = '<div class="py-2 text-center text-slate-500">Do\'stlar ro\'yxati yuklanmoqda...</div>';
       const me = getCurrentPlayerIdentity();
-      fetch('/api/tg/directory?myId=' + encodeURIComponent(me.id))
+      fetchWithTimeout('/api/tg/directory?myId=' + encodeURIComponent(me.id), null, 7000)
         .then(res => res.json())
         .then(data => {
           _transferDirCache = data || {};
@@ -1777,7 +1890,7 @@ To'lov rekvizitlarini yuborsangiz, chekni tashlayman.`;
   }
 
   function executeGiftTransfer() {
-    if (!_activeTransferItem) return;
+    if (_giftTransferInFlight || !_activeTransferItem) return;
 
     let targetId = '';
     let targetName = '';
@@ -1807,6 +1920,7 @@ To'lov rekvizitlarini yuborsangiz, chekni tashlayman.`;
 
     const btn = document.getElementById('btnConfirmTransfer');
     const btnText = document.getElementById('btnConfirmTransferText');
+    _giftTransferInFlight = true;
     if (btn) btn.disabled = true;
     if (btnText) btnText.textContent = '⏳ Yuborilmoqda...';
 
@@ -1817,13 +1931,14 @@ To'lov rekvizitlarini yuborsangiz, chekni tashlayman.`;
       note: (document.getElementById('inputTransferNote')?.value || '').trim().slice(0, 80)
     };
 
-    fetch('/api/tg/gifts/transfer', {
+    fetchWithTimeout('/api/tg/gifts/transfer', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
-    })
+    }, 7000)
     .then(res => res.json())
     .then(data => {
+      _giftTransferInFlight = false;
       if (btn) btn.disabled = false;
       if (btnText) btnText.textContent = 'Hadya qilishni tasdiqlash';
 
@@ -1852,6 +1967,7 @@ To'lov rekvizitlarini yuborsangiz, chekni tashlayman.`;
       }
     })
     .catch(err => {
+      _giftTransferInFlight = false;
       if (btn) btn.disabled = false;
       if (btnText) btnText.textContent = 'Hadya qilishni tasdiqlash';
       console.error('Transfer error:', err);

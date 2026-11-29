@@ -4,8 +4,30 @@
 
   const WC_IMG_VER = '20261124_10';
   let _cachedChampion = null;
-  let _isFetching = false;
+  let _weeklyChampInFlight = false;
   const _sentFriendReqIds = {};
+
+  function safeWcUrl(raw) {
+    const u = String(raw || '').trim();
+    if (!u || /[<>"'`\s]/.test(u)) return '';
+    return (/^https?:\/\//i.test(u) || u.startsWith('/')) ? u : '';
+  }
+
+  function fetchWithTimeout(url, options, timeoutMs) {
+    const ms = timeoutMs || 6000;
+    const opts = options ? Object.assign({}, options) : {};
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      opts.signal = AbortSignal.timeout(ms);
+      return fetch(url, opts);
+    }
+    if (typeof AbortController !== 'undefined') {
+      const ctrl = new AbortController();
+      const tId = setTimeout(() => ctrl.abort(), ms);
+      opts.signal = ctrl.signal;
+      return fetch(url, opts).finally(() => clearTimeout(tId));
+    }
+    return fetch(url, opts);
+  }
 
   const RARITY_MAP = {
     common: { name: 'Oddiy', border: 'border-slate-700/60', badge: 'bg-slate-800 text-slate-300' },
@@ -201,13 +223,29 @@
 
   function renderAvatarInto(boxEl, photoUrl, name, sizeCls) {
     if (!boxEl) return;
-    const cleanUrl = String(photoUrl || '').trim();
-    const initial = esc((String(name || 'C').replace(/^@/, '').charAt(0) || 'C').toUpperCase());
+    const cleanUrl = safeWcUrl(photoUrl);
+    const rawInit = (String(name || 'C').replace(/^@/, '').charAt(0) || 'C').toUpperCase();
+    const makeInitSpan = () => {
+      const sp = document.createElement('span');
+      sp.className = 'w-full h-full rounded-full bg-slate-900 flex items-center ' +
+        'justify-center text-xl font-black text-amber-200';
+      sp.textContent = rawInit;
+      return sp;
+    };
+    boxEl.textContent = '';
     if (cleanUrl) {
-      boxEl.innerHTML = `<img src="${esc(cleanUrl)}" alt="${esc(name)}" class="${sizeCls || 'w-full h-full object-cover rounded-full bg-slate-900'}" onerror="this.parentNode.innerHTML='<span class=\\'w-full h-full rounded-full bg-slate-900 flex items-center justify-center text-xl font-black text-amber-200\\'>${initial}</span>'" />`;
-    } else {
-      boxEl.innerHTML = `<span class="w-full h-full rounded-full bg-slate-900 flex items-center justify-center text-xl font-black text-amber-200">${initial}</span>`;
+      const img = document.createElement('img');
+      img.src = cleanUrl;
+      img.alt = String(name || '');
+      img.className = sizeCls || 'w-full h-full object-cover rounded-full bg-slate-900';
+      img.onerror = function () {
+        boxEl.textContent = '';
+        boxEl.appendChild(makeInitSpan());
+      };
+      boxEl.appendChild(img);
+      return;
     }
+    boxEl.appendChild(makeInitSpan());
   }
 
   function renderLobbyChampionCard(c) {
@@ -225,9 +263,12 @@
 
     const prestigeFormatted = Number(c.prestige || 0).toLocaleString('en-US');
     const eloFormatted = Number(c.elo || 1000).toLocaleString('en-US');
-    const initial = esc((String(c.name || 'C').replace(/^@/, '').charAt(0) || 'C').toUpperCase());
-    const avatarHtml = c.photoUrl
-      ? `<img src="${esc(c.photoUrl)}" alt="${esc(c.name)}" class="w-full h-full object-cover rounded-full" onerror="this.parentNode.textContent='${initial}'" />`
+    const rawInitial = (String(c.name || 'C').replace(/^@/, '').charAt(0) || 'C').toUpperCase();
+    const initial = esc(rawInitial);
+    const safeAv = safeWcUrl(c.photoUrl);
+    const avatarHtml = safeAv
+      ? `<img src="${esc(safeAv)}" alt="${esc(c.name)}" ` +
+        `class="wc-lobby-av-img w-full h-full object-cover rounded-full" data-init="${initial}" />`
       : `<span>${initial}</span>`;
 
     const allGifts = Array.isArray(c.giftsSorted) ? c.giftsSorted : [];
@@ -293,6 +334,14 @@
           ${htmlBody}
         </div>
       `;
+    }
+
+    const rootEl = bodyEl || card;
+    const avImg = rootEl.querySelector('img.wc-lobby-av-img');
+    if (avImg) {
+      avImg.onerror = function () {
+        if (avImg.parentNode) avImg.parentNode.textContent = rawInitial;
+      };
     }
 
     const giftBtn = document.getElementById('btnWcCardGift');
@@ -512,7 +561,10 @@
             </div>
             <div class="${stageHeightCls} w-full flex items-center justify-center relative overflow-hidden rounded-lg bg-[#050914]">
               <div class="absolute inset-0 pointer-events-none" style="background: radial-gradient(circle at 50% 50%, ${esc(glow)}33 0%, transparent 74%);"></div>
-              <img src="${imgUrl}" alt="${esc(g.name)}" class="${imgMaxCls} scale-[1.08] object-contain relative z-10" style="-webkit-mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%); mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%);" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
+              <img src="${imgUrl}" alt="${esc(g.name)}"
+                   class="wc-modal-gift-img ${imgMaxCls} scale-[1.08] object-contain relative z-10"
+                   style="-webkit-mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%);
+                          mask-image: radial-gradient(circle at 50% 50%, #000 62%, transparent 98%);" />
               <span class="hidden items-center justify-center text-3xl relative z-10">${esc(g.icon || '🎁')}</span>
               <span class="absolute bottom-1 left-1.5 z-20 text-[7.5px] font-bold px-1.5 py-[1px] rounded-full ${rarity.badge}">${esc(rarity.name)}</span>
             </div>
@@ -521,6 +573,13 @@
               <span class="text-amber-300 font-mono font-bold shrink-0">👑 +${Number(g.prestige || 0).toLocaleString('en-US')}</span>
             </div>
           `;
+          const mGiftImg = card.querySelector('img.wc-modal-gift-img');
+          if (mGiftImg) {
+            mGiftImg.onerror = function () {
+              mGiftImg.style.display = 'none';
+              if (mGiftImg.nextElementSibling) mGiftImg.nextElementSibling.style.display = 'flex';
+            };
+          }
           if (!c.isSelf) {
             card.addEventListener('click', () => {
               closeWeeklyChampionModal();
@@ -536,12 +595,12 @@
   }
 
   async function refreshWeeklyChampionCard() {
-    if (_isFetching) return _cachedChampion;
-    _isFetching = true;
+    if (_weeklyChampInFlight) return _cachedChampion;
+    _weeklyChampInFlight = true;
     try {
       const myId = getMyPlayerId();
       const qs = myId ? `?myId=${encodeURIComponent(myId)}&_t=${Date.now()}` : `?_t=${Date.now()}`;
-      const res = await fetch('/api/tg/weekly-champion' + qs);
+      const res = await fetchWithTimeout('/api/tg/weekly-champion' + qs, null, 6000);
       if (res.ok) {
         const data = await res.json();
         if (data && data.ok) {
@@ -555,7 +614,7 @@
       }
     } catch (_) {}
     finally {
-      _isFetching = false;
+      _weeklyChampInFlight = false;
     }
     return _cachedChampion;
   }
