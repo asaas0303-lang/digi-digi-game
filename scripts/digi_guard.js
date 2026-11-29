@@ -371,12 +371,29 @@ function checkZeroBreakageAndFps(html) {
     details.push('index.html da dublikat joystickZone pointermove tinglovchisi topildi');
   }
 
+  // 7-Modul qoidalari (ovoz saqlash, 0-sizishli sandiq tovushlari, o'lik kod yo'qligi, sfx-engine)
+  if (!/\bLS_SOUND_ENABLED\b/.test(html) || !/\btriggerCleanTone\b/.test(html)) {
+    failed = true;
+    details.push('index.html da LS_SOUND_ENABLED yoki triggerCleanTone topilmadi');
+  }
+  if (/\bmakeDistortionCurve\b/.test(html)) {
+    failed = true;
+    details.push('index.html da o\'chirilgan makeDistortionCurve o\'lik kodi qayta topildi');
+  }
+  const sfxPath = path.join(ROOT, 'sfx-engine.js');
+  const sfxCode = fs.existsSync(sfxPath) ? fs.readFileSync(sfxPath, 'utf8') : '';
+  if (!/\bfailedAtMap\b/.test(sfxCode) || !/\bweaponsPreloaded\b/.test(sfxCode) ||
+      !/\bactiveRadioGain\b/.test(sfxCode) || !/\bresetVoiceWatchdog\b/.test(sfxCode)) {
+    failed = true;
+    details.push('sfx-engine.js da failedAtMap/weaponsPreloaded/activeRadioGain/resetVoiceWatchdog himoyasi to\'liq emas');
+  }
+
   return {
     name: '4. 60 FPS va Zero-Breakage Qoidalari',
     status: failed ? 'FAIL' : 'PASS',
     summary: failed
       ? `${details.length} ta qoidabuzarlik`
-      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4/5/6: OK`,
+      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4/5/6/7: OK`,
     details
   };
 }

@@ -2463,28 +2463,35 @@
   <script>
     (function() {
       // --- 1. COUNTER-STRIKE 3D SPATIAL AUDIO VA REALISTIK TOVUSH DVIGATELI (#14, #16, #21, #32) ---
+      const LS_SOUND_ENABLED = 'digi_sound_enabled_v1';
       let audioCtx = null;
       let soundEnabled = true;
+      try {
+        if (localStorage.getItem(LS_SOUND_ENABLED) === '0') soundEnabled = false;
+      } catch (e) {}
       let whiteNoiseBuf = null;
       let brownNoiseBuf = null;
-      let distCurve = null;
       let stepFootToggle = false;
-
-      function makeDistortionCurve(amount) {
-        const n = 44100;
-        const curve = new Float32Array(n);
-        const deg = Math.PI / 180;
-        for (let i = 0; i < n; ++i) {
-          const x = (i * 2) / n - 1;
-          curve[i] = ((3 + amount) * x * 20 * deg) / (Math.PI + amount * Math.abs(x));
-        }
-        return curve;
-      }
 
       let masterGain = null;
       let masterCompressor = null;
       let _activeAudioVoices = 0;
+      let _lastSynthVoiceAt = 0;
       const _soundCooldownMap = {};
+
+      function syncAudioMasterGain() {
+        if (masterGain && audioCtx) {
+          try {
+            masterGain.gain.setTargetAtTime(soundEnabled ? 0.72 : 0.0, audioCtx.currentTime, 0.015);
+          } catch (e) {
+            masterGain.gain.value = soundEnabled ? 0.72 : 0.0;
+          }
+        }
+        const iconEl = document.getElementById('audioIcon');
+        const txtEl = document.getElementById('audioText');
+        if (iconEl) iconEl.textContent = soundEnabled ? '🔊' : '🔇';
+        if (txtEl) txtEl.textContent = soundEnabled ? 'Ovoz: Yoqilgan' : 'Ovoz: O\'chiq';
+      }
 
       function initAudio() {
         try {
@@ -2496,7 +2503,7 @@
 
               // Master Gain + DynamicsCompressor Limiter (5v5 otishmada ovoz buzilishi va o'chib qolishini 100% to'xtatadi)
               masterGain = audioCtx.createGain();
-              masterGain.gain.value = 0.72;
+              masterGain.gain.value = soundEnabled ? 0.72 : 0.0;
               if (audioCtx.createDynamicsCompressor) {
                 masterCompressor = audioCtx.createDynamicsCompressor();
                 masterCompressor.threshold.setValueAtTime(-10, audioCtx.currentTime);
@@ -2525,7 +2532,6 @@
                 lastOut = (lastOut + 0.02 * white) / 1.02;
                 bData[i] = Math.tanh(lastOut * 4.2);
               }
-              distCurve = null;
             }
           }
           if (audioCtx && (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted')) {
@@ -2539,6 +2545,27 @@
         initAudio();
         return audioCtx ? { ctx: audioCtx, dest: masterGain || audioCtx.destination } : null;
       };
+
+      if (!window._digiAudioVisBound) {
+        window._digiAudioVisBound = true;
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden) {
+            if (window.DIGI_SFX) window.DIGI_SFX.stopRadio();
+            if (audioCtx && audioCtx.state === 'running') {
+              audioCtx.suspend().catch(function () {});
+            }
+          } else {
+            _activeAudioVoices = 0;
+            if (window.DIGI_SFX && window.DIGI_SFX.resetVoiceWatchdog) {
+              window.DIGI_SFX.resetVoiceWatchdog();
+            }
+            if (audioCtx && soundEnabled && gameRunning &&
+                (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted')) {
+              audioCtx.resume().catch(function () {});
+            }
+          }
+        });
+      }
 
       // #16 3D Stereo Panner (faqat chap/o'ng sezilarli bo'lganda panner yaratadi va Master Limiter ga ulaydi)
       function connectWithPan(node, panVal) {
@@ -2557,7 +2584,13 @@
       }
 
       function triggerNoiseLayer(buf, filterType, startFreq, endFreq, duration, gainVal, delaySec, panVal) {
-        if (!audioCtx || !buf || _activeAudioVoices >= 16) return;
+        if (!audioCtx || !buf) return;
+        const nowNoise = performance.now();
+        if (_activeAudioVoices >= 16) {
+          if (nowNoise - _lastSynthVoiceAt > 2500) _activeAudioVoices = 0;
+          else return;
+        }
+        _lastSynthVoiceAt = nowNoise;
         _activeAudioVoices++;
         const t0 = audioCtx.currentTime + (delaySec || 0);
         const src = audioCtx.createBufferSource();
@@ -2596,7 +2629,13 @@
       }
 
       function triggerSubPunch(startFreq, endFreq, duration, gainVal, delaySec, panVal) {
-        if (!audioCtx || _activeAudioVoices >= 18) return;
+        if (!audioCtx) return;
+        const nowSub = performance.now();
+        if (_activeAudioVoices >= 18) {
+          if (nowSub - _lastSynthVoiceAt > 2500) _activeAudioVoices = 0;
+          else return;
+        }
+        _lastSynthVoiceAt = nowSub;
         _activeAudioVoices++;
         const t0 = audioCtx.currentTime + (delaySec || 0);
         const osc = audioCtx.createOscillator();
@@ -2625,18 +2664,63 @@
         osc.stop(t0 + duration + 0.01);
       }
 
+      function triggerCleanTone(oscType, fStart, fEnd, delaySec, durSec, peakGain, panVal, attackSec) {
+        if (!audioCtx) return;
+        const nowTone = performance.now();
+        if (_activeAudioVoices >= 28) {
+          if (nowTone - _lastSynthVoiceAt > 2500) _activeAudioVoices = 0;
+          else return;
+        }
+        _lastSynthVoiceAt = nowTone;
+        _activeAudioVoices++;
+        const tStart = audioCtx.currentTime + (delaySec || 0);
+        const dur = Math.max(0.015, durSec || 0.05);
+        const att = Math.min(dur * 0.4, attackSec || 0.002);
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = oscType || 'sine';
+        osc.frequency.setValueAtTime(Math.max(20, fStart), tStart);
+        if (fEnd && fEnd !== fStart) {
+          osc.frequency.exponentialRampToValueAtTime(Math.max(20, fEnd), tStart + dur);
+        }
+        gain.gain.setValueAtTime(0.0001, tStart);
+        gain.gain.linearRampToValueAtTime(Math.max(0.0002, peakGain || 0.2), tStart + att);
+        gain.gain.exponentialRampToValueAtTime(0.0001, tStart + dur);
+        osc.connect(gain);
+        const panner = connectWithPan(gain, panVal || 0);
+
+        let cleaned = false;
+        osc.onended = function() {
+          if (cleaned) return;
+          cleaned = true;
+          _activeAudioVoices = Math.max(0, _activeAudioVoices - 1);
+          try {
+            osc.disconnect();
+            gain.disconnect();
+            if (panner) panner.disconnect();
+          } catch (e) {}
+        };
+        osc.start(tStart);
+        osc.stop(tStart + dur + 0.01);
+      }
+
       function playSound(type, panVal = 0, distScale = 1.0) {
         try {
-          if (!soundEnabled) return;
+          if (!soundEnabled || document.hidden) return;
           initAudio();
           if (!audioCtx) return;
+          if (audioCtx.state !== 'running') {
+            if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
+              audioCtx.resume().catch(function () {});
+            }
+            return;
+          }
           const vol = Math.max(0.12, Math.min(1.0, distScale));
-          const vScale = vol;
-          const t0 = audioCtx.currentTime;
           const nowMs = performance.now();
 
           // Android Audio HAL tiqilib qolmasligi uchun tez-tez takrorlanuvchi bot va qadam tovushlariga aqlli chegara
-          if ((type === 'shoot_pistol' || type === 'shoot_m4a1' || type === 'shoot_ak47') && distScale < 0.95) {
+          if ((type === 'shoot_pistol' || type === 'shoot_m4a1' || type === 'shoot_ak47' ||
+               type === 'shoot_shotgun' || type === 'shoot_plasma') && distScale < 0.95) {
             if (nowMs - (_soundCooldownMap.bot_shoot || 0) < 70 || _activeAudioVoices >= 12) return;
             _soundCooldownMap.bot_shoot = nowMs;
           } else if (type === 'step') {
@@ -2682,15 +2766,15 @@
           } else if (type === 'shell_drop') {
             triggerSubPunch(3900, 2900, 0.035, 0.14 * vol, 0.22, 0.35);
           } else if (type === 'grenade_explode') {
-            triggerSubPunch(110, 22, 0.45, 0.90, 0, panVal);
-            triggerNoiseLayer(brownNoiseBuf, 'lowpass', 480, 65, 0.48, 0.82, 0, panVal);
-            triggerNoiseLayer(whiteNoiseBuf, 'bandpass', 1200, 220, 0.38, 0.68, 0.02, panVal);
+            triggerSubPunch(110, 22, 0.45, 0.90 * vol, 0, panVal);
+            triggerNoiseLayer(brownNoiseBuf, 'lowpass', 480, 65, 0.48, 0.82 * vol, 0, panVal);
+            triggerNoiseLayer(whiteNoiseBuf, 'bandpass', 1200, 220, 0.38, 0.68 * vol, 0.02, panVal);
           } else if (type === 'smoke_hiss') {
-            triggerNoiseLayer(whiteNoiseBuf, 'bandpass', 2600, 1600, 0.45, 0.40, 0, panVal);
+            triggerNoiseLayer(whiteNoiseBuf, 'bandpass', 2600, 1600, 0.45, 0.40 * vol, 0, panVal);
           } else if (type === 'headshot') {
             // CS Headshot helmet "Dink!" sound
-            triggerSubPunch(1850, 1220, 0.11, 0.62, 0, panVal);
-            triggerNoiseLayer(whiteNoiseBuf, 'highpass', 3500, 2000, 0.08, 0.45, 0, panVal);
+            triggerSubPunch(1850, 1220, 0.11, 0.62 * vol, 0, panVal);
+            triggerNoiseLayer(whiteNoiseBuf, 'highpass', 3500, 2000, 0.08, 0.45 * vol, 0, panVal);
           } else if (type === 'step') {
             stepFootToggle = !stepFootToggle;
             const pitch = stepFootToggle ? 118 : 98;
@@ -2701,100 +2785,35 @@
             triggerSubPunch(350, 110, 0.07, 0.50 * vol, 0, panVal);
             triggerNoiseLayer(whiteNoiseBuf, 'bandpass', 2800, 1200, 0.07, 0.45 * vol, 0, panVal);
           } else if (type === 'hurt') {
-            triggerSubPunch(145, 32, 0.22, 0.85, 0, panVal);
-            triggerNoiseLayer(brownNoiseBuf, 'lowpass', 580, 95, 0.20, 0.72, 0, panVal);
+            triggerSubPunch(145, 32, 0.22, 0.85 * vol, 0, panVal);
+            triggerNoiseLayer(brownNoiseBuf, 'lowpass', 580, 95, 0.20, 0.72 * vol, 0, panVal);
           } else if (type === 'heartbeat') {
             // Haqiqiy "Duk-Duk" yurak urishi tovushi (Lub-Dub)
             triggerSubPunch(72, 28, 0.13, 0.82, 0.0, 0);
             triggerSubPunch(64, 24, 0.15, 0.70, 0.21, 0);
           } else if (type === 'case_roulette_tick') {
-            // Yoqimli, mayin baraban/kartochka "tik" tovushi (quloqni og'ritmaydigan toza sinus impuls)
-            const osc = audioCtx.createOscillator();
-            const g = audioCtx.createGain();
-            osc.type = 'triangle';
-            osc.frequency.setValueAtTime(920, t0);
-            osc.frequency.exponentialRampToValueAtTime(360, t0 + 0.022);
-            g.gain.setValueAtTime(0.0001, t0);
-            g.gain.linearRampToValueAtTime(0.22 * vScale, t0 + 0.002);
-            g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.024);
-            osc.connect(g);
-            connectWithPan(g, panVal);
-            osc.start(t0);
-            osc.stop(t0 + 0.026);
+            triggerCleanTone('triangle', 920, 360, 0, 0.024, 0.22 * vol, panVal, 0.002);
           } else if (type === 'case_key_unlock') {
-            // Mayin oltin kalit burilishi (ikki marta tiniq metall "ting-ting")
-            [0.0, 0.16].forEach((delay, idx) => {
-              const osc = audioCtx.createOscillator();
-              const g = audioCtx.createGain();
-              osc.type = 'sine';
-              const baseF = idx === 0 ? 1850 : 2350;
-              osc.frequency.setValueAtTime(baseF, t0 + delay);
-              osc.frequency.exponentialRampToValueAtTime(baseF * 1.18, t0 + delay + 0.06);
-              g.gain.setValueAtTime(0.0001, t0 + delay);
-              g.gain.linearRampToValueAtTime(0.28, t0 + delay + 0.004);
-              g.gain.exponentialRampToValueAtTime(0.0001, t0 + delay + 0.09);
-              osc.connect(g);
-              connectWithPan(g, 0);
-              osc.start(t0 + delay);
-              osc.stop(t0 + delay + 0.095);
-            });
+            triggerCleanTone('sine', 1850, 1850 * 1.18, 0.0, 0.09, 0.28, 0, 0.004);
+            triggerCleanTone('sine', 2350, 2350 * 1.18, 0.16, 0.09, 0.28, 0, 0.004);
           } else if (type === 'case_shake_rumble') {
-            // Sandiq ochilishidan oldin "yorilib ketay deb" titragandagi ichki bosim va oltin jarang
             for (let i = 0; i < 6; i++) {
               const d = i * 0.16;
-              const osc = audioCtx.createOscillator();
-              const g = audioCtx.createGain();
-              osc.type = 'sine';
-              osc.frequency.setValueAtTime(110 + i * 35, t0 + d);
-              osc.frequency.exponentialRampToValueAtTime(75 + i * 20, t0 + d + 0.12);
-              g.gain.setValueAtTime(0.0001, t0 + d);
-              g.gain.linearRampToValueAtTime(0.18 + i * 0.05, t0 + d + 0.02);
-              g.gain.exponentialRampToValueAtTime(0.0001, t0 + d + 0.14);
-              osc.connect(g);
-              connectWithPan(g, (i % 2 === 0 ? -0.25 : 0.25));
-              osc.start(t0 + d);
-              osc.stop(t0 + d + 0.15);
+              triggerCleanTone('sine', 110 + i * 35, 75 + i * 20, d, 0.14, 0.18 + i * 0.05, i % 2 === 0 ? -0.25 : 0.25, 0.02);
             }
           } else if (type === 'case_coins_shiqirlash') {
-            // HAQIQIY OLTIN TANGALARNING SHIQIRLASHI (Bir hovuch tilla tanga to'kilgandagi sof billur/metall jaranglari!)
-            // Har bir tanga urilishi 2 ta yuqori chastotali sof sinus/uchburchak obertondan (3100Hz..7600Hz) iborat
             const coinRingFreqs = [3120, 3580, 4120, 4680, 5240, 5890, 6420, 7150];
-            for (let i = 0; i < 28; i++) {
-              // Tangalar avval quyuq, keyin bitta-bitta shiqirlab tushadi (0.0s dan 1.15s gacha)
-              const delay = (i < 14)
-                ? (i * 0.028 + Math.random() * 0.015)
-                : (0.40 + (i - 14) * 0.052 + Math.random() * 0.025);
+            for (let i = 0; i < 16; i++) {
+              const delay = (i < 8)
+                ? (i * 0.042 + Math.random() * 0.015)
+                : (0.38 + (i - 8) * 0.075 + Math.random() * 0.025);
               const f1 = coinRingFreqs[i % coinRingFreqs.length] + (Math.random() - 0.5) * 240;
-              const f2 = f1 * 1.414; // Metall tanga inharmonik obertoni
+              const f2 = f1 * 1.414;
               const pan = (Math.random() - 0.5) * 0.85;
               const dur = 0.085 + Math.random() * 0.075;
-              const amp = (i < 14 ? 0.26 : 0.18) * (1 - i / 38);
-
-              // Asosiy tanga jarangi (f1)
-              const o1 = audioCtx.createOscillator();
-              const g1 = audioCtx.createGain();
-              o1.type = 'sine';
-              o1.frequency.setValueAtTime(f1, t0 + delay);
-              g1.gain.setValueAtTime(0.0001, t0 + delay);
-              g1.gain.linearRampToValueAtTime(amp, t0 + delay + 0.002);
-              g1.gain.exponentialRampToValueAtTime(0.0001, t0 + delay + dur);
-              o1.connect(g1);
-              connectWithPan(g1, pan);
-              o1.start(t0 + delay);
-              o1.stop(t0 + delay + dur + 0.01);
-
-              // Ikkinchi kumush/oltin qirra obertoni (f2)
-              const o2 = audioCtx.createOscillator();
-              const g2 = audioCtx.createGain();
-              o2.type = 'triangle';
-              o2.frequency.setValueAtTime(f2, t0 + delay);
-              g2.gain.setValueAtTime(0.0001, t0 + delay);
-              g2.gain.linearRampToValueAtTime(amp * 0.55, t0 + delay + 0.0015);
-              g2.gain.exponentialRampToValueAtTime(0.0001, t0 + delay + dur * 0.65);
-              o2.connect(g2);
-              connectWithPan(g2, pan);
-              o2.start(t0 + delay);
-              o2.stop(t0 + delay + dur);
+              const amp = (i < 8 ? 0.26 : 0.19) * (1 - i / 24);
+              triggerCleanTone('sine', f1, 0, delay, dur, amp, pan, 0.002);
+              triggerCleanTone('triangle', f2, 0, delay, dur * 0.65, amp * 0.55, pan, 0.0015);
             }
           } else if (type === 'jumpscare') {
             triggerSubPunch(480, 65, 0.45, 0.75, 0, 0);
@@ -3411,9 +3430,16 @@
 
       document.getElementById('btnToggleAudio').addEventListener('click', () => {
         soundEnabled = !soundEnabled;
-        document.getElementById('audioIcon').textContent = soundEnabled ? '🔊' : '🔇';
-        document.getElementById('audioText').textContent = soundEnabled ? 'Ovoz: Yoqilgan' : 'Ovoz: O\'chiq';
+        try { localStorage.setItem(LS_SOUND_ENABLED, soundEnabled ? '1' : '0'); } catch (e) {}
+        syncAudioMasterGain();
+        if (!soundEnabled) {
+          if (window.DIGI_SFX) window.DIGI_SFX.stopRadio();
+          if ('speechSynthesis' in window) {
+            try { window.speechSynthesis.cancel(); } catch (e) {}
+          }
+        }
       });
+      syncAudioMasterGain();
 
       function updateModeButtons() {
         const b4 = document.getElementById('btnMode4v4');
@@ -4727,25 +4753,31 @@
               const pname = giftBtn.getAttribute('data-pname') || "O'yinchi";
               giftBtn.classList.add('dg-done');
               giftBtn.textContent = '✓';
-              try {
-                const actx = (typeof audioCtx !== 'undefined' && audioCtx) ? audioCtx : (window.AudioContext || window.webkitAudioContext ? new (window.AudioContext || window.webkitAudioContext)() : null);
-                if (actx) {
-                  if (actx.state === 'suspended') actx.resume();
-                  const t = actx.currentTime;
-                  const osc = actx.createOscillator();
-                  const gn = actx.createGain();
-                  osc.type = 'sine';
-                  osc.frequency.setValueAtTime(880, t);
-                  osc.frequency.exponentialRampToValueAtTime(1320, t + 0.12);
-                  gn.gain.setValueAtTime(0.25, t);
-                  gn.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
-                  osc.connect(gn);
-                  gn.connect(actx.destination);
-                  osc.start(t);
-                  osc.stop(t + 0.36);
+              if (soundEnabled) {
+                try {
+                  const ensured = window._digiEnsureAudio ? window._digiEnsureAudio() : null;
+                  const actx = ensured ? ensured.ctx : null;
+                  const adest = ensured ? ensured.dest : null;
+                  if (actx && adest) {
+                    const t = actx.currentTime;
+                    const osc = actx.createOscillator();
+                    const gn = actx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(880, t);
+                    osc.frequency.exponentialRampToValueAtTime(1320, t + 0.12);
+                    gn.gain.setValueAtTime(0.25, t);
+                    gn.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+                    osc.connect(gn);
+                    gn.connect(adest);
+                    osc.onended = () => {
+                      try { osc.disconnect(); gn.disconnect(); } catch (e) {}
+                    };
+                    osc.start(t);
+                    osc.stop(t + 0.36);
+                  }
+                } catch (soundErr) {
+                  console.warn('[GiftChime]', soundErr);
                 }
-              } catch (soundErr) {
-                console.warn('[GiftChime]', soundErr);
               }
               if (typeof showToast === 'function') {
                 showToast("🎁 " + pname + " ga +50 Tanga sovg'a yuborildi!", "🎁");

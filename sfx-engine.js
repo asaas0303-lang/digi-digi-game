@@ -55,11 +55,17 @@
 
   const bufferCache = Object.create(null); // url -> AudioBuffer
   const loadingMap = Object.create(null);  // url -> Promise
+  const failedAtMap = Object.create(null);
+  const FAILED_RETRY_MS = 15000;
+  let weaponsPreloaded = false;
+  let radioPreloadedLang = '';
 
   let activeSfxVoices = 0;
+  let lastSfxVoiceAt = 0;
   const MAX_SFX_VOICES = 10;
 
   let activeRadioSource = null;
+  let activeRadioGain = null;
   let lastRadioAt = 0;
   const lastRadioKeyAt = Object.create(null);
 
@@ -67,6 +73,10 @@
     if (!ctx || !url) return Promise.resolve(null);
     if (bufferCache[url]) return Promise.resolve(bufferCache[url]);
     if (loadingMap[url]) return loadingMap[url];
+    const failTs = failedAtMap[url];
+    if (failTs && (performance.now() - failTs) < FAILED_RETRY_MS) {
+      return Promise.resolve(null);
+    }
 
     const p = fetch(url, { cache: 'force-cache' })
       .then((res) => {
@@ -75,17 +85,22 @@
       })
       .then((ab) => {
         return new Promise((resolve, reject) => {
-          const dec = ctx.decodeAudioData(ab, resolve, reject);
-          if (dec && typeof dec.then === 'function') dec.then(resolve, reject);
+          let settled = false;
+          const ok = (b) => { if (!settled) { settled = true; resolve(b); } };
+          const fail = (err) => { if (!settled) { settled = true; reject(err); } };
+          const dec = ctx.decodeAudioData(ab, ok, fail);
+          if (dec && typeof dec.then === 'function') dec.then(ok, fail);
         });
       })
       .then((buf) => {
         bufferCache[url] = buf;
         delete loadingMap[url];
+        delete failedAtMap[url];
         return buf;
       })
       .catch(() => {
         delete loadingMap[url];
+        failedAtMap[url] = performance.now();
         return null;
       });
 
@@ -94,7 +109,8 @@
   }
 
   function preloadWeapons(ctx) {
-    if (!ctx) return;
+    if (!ctx || weaponsPreloaded) return;
+    weaponsPreloaded = true;
     const seen = Object.create(null);
     const keys = Object.keys(WEAPON_MAP);
     for (let i = 0; i < keys.length; i++) {
@@ -106,9 +122,21 @@
     }
   }
 
+  function evictOtherRadioLang(keepLang) {
+    const keepPrefix = '/sfx/radio/' + keepLang + '/';
+    const keys = Object.keys(bufferCache);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (k.indexOf('/sfx/radio/') === 0 && k.indexOf(keepPrefix) !== 0) {
+        delete bufferCache[k];
+      }
+    }
+  }
+
   function preloadRadio(ctx, lang) {
     const l = lang || radioLang;
-    if (!ctx || l === 'off') return;
+    if (!ctx || l === 'off' || radioPreloadedLang === l) return;
+    radioPreloadedLang = l;
     for (let i = 0; i < RADIO_KEYS.length; i++) {
       loadBuffer('/sfx/radio/' + l + '/' + RADIO_KEYS[i] + '.mp3', ctx);
     }
@@ -121,6 +149,7 @@
   }
 
   function playWeapon(type, ctx, dest, panVal, vol) {
+    if (document.hidden) return true;
     const spec = WEAPON_MAP[type];
     if (!spec || !ctx || !dest) return false;
 
@@ -130,6 +159,13 @@
       }
     }
 
+    if (ctx.state !== 'running') {
+      if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+        try { ctx.resume().catch(() => {}); } catch (e) {}
+      }
+      return true;
+    }
+
     const buf = bufferCache[spec.url];
     if (!buf) {
       // Hali RAM ga tushmagan bo'lsa, fonda yuklashni boshlaydi va zaxira sintezga o'tadi
@@ -137,7 +173,12 @@
       return false;
     }
 
-    if (activeSfxVoices >= MAX_SFX_VOICES) return true;
+    const nowSfx = performance.now();
+    if (activeSfxVoices >= MAX_SFX_VOICES) {
+      if (nowSfx - lastSfxVoiceAt > 2500) activeSfxVoices = 0;
+      else return true;
+    }
+    lastSfxVoiceAt = nowSfx;
     activeSfxVoices++;
 
     try {
@@ -193,14 +234,25 @@
 
   function stopRadio() {
     if (activeRadioSource) {
+      activeRadioSource.onended = null;
       try { activeRadioSource.stop(); } catch (e) {}
       try { activeRadioSource.disconnect(); } catch (e) {}
       activeRadioSource = null;
     }
+    if (activeRadioGain) {
+      try { activeRadioGain.disconnect(); } catch (e) {}
+      activeRadioGain = null;
+    }
   }
 
   function playRadio(key, ctx, dest, isPriority, chance) {
-    if (radioLang === 'off' || !key || !ctx || !dest) return false;
+    if (document.hidden || radioLang === 'off' || !key || !ctx || !dest) return false;
+    if (ctx.state !== 'running') {
+      if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+        try { ctx.resume().catch(() => {}); } catch (e) {}
+      }
+      if (!isPriority) return false;
+    }
     if (typeof chance === 'number' && chance < 1.0 && Math.random() > chance) return false;
 
     const now = performance.now();
@@ -215,7 +267,7 @@
     const buf = bufferCache[url];
 
     const startPlayback = (audioBuf) => {
-      if (!audioBuf || radioLang === 'off') return;
+      if (!audioBuf || radioLang === 'off' || document.hidden) return;
       if (isPriority) stopRadio();
       else if (activeRadioSource) return;
 
@@ -228,6 +280,7 @@
         gain.connect(dest);
 
         activeRadioSource = src;
+        activeRadioGain = gain;
         lastRadioAt = performance.now();
         lastRadioKeyAt[key] = lastRadioAt;
 
@@ -236,6 +289,7 @@
           if (cleaned) return;
           cleaned = true;
           if (activeRadioSource === src) activeRadioSource = null;
+          if (activeRadioGain === gain) activeRadioGain = null;
           try {
             src.disconnect();
             gain.disconnect();
@@ -244,6 +298,10 @@
         src.start(ctx.currentTime);
       } catch (e) {
         activeRadioSource = null;
+        if (activeRadioGain) {
+          try { activeRadioGain.disconnect(); } catch (err) {}
+          activeRadioGain = null;
+        }
       }
     };
 
@@ -310,6 +368,8 @@
   function bindRadioSettingsUI() {
     const btns = document.querySelectorAll('.radio-lang-btn');
     btns.forEach((btn) => {
+      if (btn._digiRadioBound) return;
+      btn._digiRadioBound = true;
       btn.addEventListener('click', () => {
         const next = btn.getAttribute('data-radio-lang') || 'off';
         if (VALID_LANGS.indexOf(next) === -1) return;
@@ -321,6 +381,7 @@
           stopRadio();
           if (typeof showToast === 'function') showToast("Askarlar radiosi o'chirildi", '📻');
         } else {
+          evictOtherRadioLang(radioLang);
           // Tanlangan tilni darhol RAM ga yuklash va 1 ta sinov buyrug'ini eshittirish
           const audio = (typeof window._digiEnsureAudio === 'function') ? window._digiEnsureAudio() : null;
           if (audio && audio.ctx && audio.dest) {
@@ -373,6 +434,7 @@
     play: play,
     playRadio: playRadio,
     stopRadio: stopRadio,
+    resetVoiceWatchdog: function () { activeSfxVoices = 0; },
     calloutEnemyDir: calloutEnemyDir,
     getLang: function () { return radioLang; },
     getWeaponVolume: function() { return weaponVolume; },
