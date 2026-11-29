@@ -323,12 +323,28 @@ function checkZeroBreakageAndFps(html) {
     details.push('gameLoop ichida document.hidden pauza himoyasi topilmadi');
   }
 
+  // 4-Modul qoidalari (0-alloc visibility, 2D DDA hasLineOfSight, dead-action & _muzzleLightTimer)
+  if (!/const\s+_VIS_CLEAR\b/.test(html)) {
+    failed = true;
+    details.push('index.html da const _VIS_CLEAR (0-allocation visibility) topilmadi');
+  }
+  const losMatch = html.match(/function\s+hasLineOfSight\s*\([^)]*\)\s*\{([\s\S]*?)function\s+findNextStepBFS/);
+  if (!losMatch || /checkVisibilityAndWallbang/.test(losMatch[1]) || !/\btDeltaX\b/.test(losMatch[1])) {
+    failed = true;
+    details.push('hasLineOfSight da 2D DDA (tDeltaX) va checkVisibilityAndWallbang yo\'qligi shart');
+  }
+  const fireMatch = html.match(/function\s+fireWeapon\s*\(\)\s*\{([\s\S]*?)function\s+checkMatchWinCondition/);
+  if (!fireMatch || !/player\.health\s*<=\s*0/.test(fireMatch[1]) || !/_muzzleLightTimer/.test(fireMatch[1])) {
+    failed = true;
+    details.push('fireWeapon da player.health <= 0 himoyasi va _muzzleLightTimer topilmadi');
+  }
+
   return {
     name: '4. 60 FPS va Zero-Breakage Qoidalari',
     status: failed ? 'FAIL' : 'PASS',
     summary: failed
       ? `${details.length} ta qoidabuzarlik`
-      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3: OK`,
+      : `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0, PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4: OK`,
     details
   };
 }

@@ -3635,7 +3635,8 @@
       }
 
       // Doiraviy AABB Devor Koliziyasi (O'yinchi r=0.36m va Botlar r=0.34m hech qachon devor ichiga yoki burchagiga kirib ketmaydi!)
-      function resolveMazeCollision(x, y, radius) {
+      function resolveMazeCollision(x, y, radius, out) {
+        const radSq = radius * radius;
         let rx = Math.max(1.0 + radius, Math.min(MAP_SIZE - 1.0 - radius, x));
         let ry = Math.max(1.0 + radius, Math.min(MAP_SIZE - 1.0 - radius, y));
         for (let pass = 0; pass < 2; pass++) {
@@ -3651,7 +3652,7 @@
                 const dx = rx - closestX;
                 const dy = ry - closestY;
                 const distSq = dx * dx + dy * dy;
-                if (distSq < radius * radius) {
+                if (distSq < radSq) {
                   const dist = Math.sqrt(distSq);
                   if (dist > 0.0001) {
                     rx = closestX + (dx / dist) * radius;
@@ -3672,35 +3673,86 @@
             }
           }
         }
+        if (out) {
+          out.x = rx;
+          out.y = ry;
+          return out;
+        }
         return { x: rx, y: ry };
       }
 
-      // Yuqori aniqlikdagi (24 qadam/metr) ko'rish chizig'i — devor burchaklaridan va qalin devor ortidan o'q yoki ko'rish o'tib ketmaydi!
+      const _VIS_CLEAR = Object.freeze({ clear: true, wallbang: false });
+      const _VIS_WALLBANG = Object.freeze({ clear: false, wallbang: true });
+      const _VIS_BLOCKED = Object.freeze({ clear: false, wallbang: false });
+
+      // Yuqori aniqlikdagi (24 qadam/metr) ko'rish chizig'i — 0-allocation natijalar bilan
       function checkVisibilityAndWallbang(x1, y1, x2, y2) {
         const dx = x2 - x1;
         const dy = y2 - y1;
         const dist = Math.hypot(dx, dy);
-        if (dist < 0.05) return { clear: true, wallbang: false };
+        if (dist < 0.05) return _VIS_CLEAR;
         const steps = Math.max(8, Math.ceil(dist * 24));
+        const invSteps = 1 / steps;
+        const stepX = dx * invSteps;
+        const stepY = dy * invSteps;
+        let px = x1;
+        let py = y1;
         let wallStepsHit = 0;
         for (let i = 1; i < steps; i++) {
-          const t = i / steps;
-          const px = x1 + dx * t;
-          const py = y1 + dy * t;
+          px += stepX;
+          py += stepY;
           const gx = Math.floor(px);
           const gy = Math.floor(py);
-          if (gx < 0 || gy < 0 || gx >= MAP_SIZE || gy >= MAP_SIZE) return { clear: false, wallbang: false };
+          if (gx < 0 || gy < 0 || gx >= MAP_SIZE || gy >= MAP_SIZE) return _VIS_BLOCKED;
           const cell = currentMaze[gy][gx];
-          if (cell === 1) return { clear: false, wallbang: false };
-          if (cell > 0) wallStepsHit++;
+          if (cell === 1) return _VIS_BLOCKED;
+          if (cell > 0) {
+            wallStepsHit++;
+            if (wallStepsHit > 2) return _VIS_BLOCKED;
+          }
         }
-        if (wallStepsHit === 0) return { clear: true, wallbang: false };
-        if (wallStepsHit <= 2) return { clear: false, wallbang: true }; // Faqat devor qirrasini (8 sm) yalab o'tganda Wallbang bo'ladi
-        return { clear: false, wallbang: false };
+        if (wallStepsHit === 0) return _VIS_CLEAR;
+        if (wallStepsHit <= 2) return _VIS_WALLBANG; // Faqat devor qirrasini (8 sm) yalab o'tganda Wallbang
+        return _VIS_BLOCKED;
       }
 
+      // Tezkor 0-allocation 2D DDA Grid Traversal (Amanatides & Woo)
       function hasLineOfSight(x1, y1, x2, y2) {
-        return checkVisibilityAndWallbang(x1, y1, x2, y2).clear;
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        if (dx * dx + dy * dy < 0.0025) return true;
+        let gx = Math.floor(x1);
+        let gy = Math.floor(y1);
+        const endGx = Math.floor(x2);
+        const endGy = Math.floor(y2);
+        if (gx < 0 || gy < 0 || gx >= MAP_SIZE || gy >= MAP_SIZE ||
+            endGx < 0 || endGy < 0 || endGx >= MAP_SIZE || endGy >= MAP_SIZE) {
+          return false;
+        }
+        if (gx === endGx && gy === endGy) return true;
+        const stepX = dx > 0 ? 1 : -1;
+        const stepY = dy > 0 ? 1 : -1;
+        const tDeltaX = Math.abs(dx) > 1e-8 ? Math.abs(1 / dx) : 1e9;
+        const tDeltaY = Math.abs(dy) > 0.00000001 ? Math.abs(1 / dy) : 1e9;
+        let tMaxX = Math.abs(dx) > 1e-8
+          ? ((dx > 0 ? (gx + 1 - x1) : (x1 - gx)) * tDeltaX)
+          : 1e9;
+        let tMaxY = Math.abs(dy) > 1e-8
+          ? ((dy > 0 ? (gy + 1 - y1) : (y1 - gy)) * tDeltaY)
+          : 1e9;
+        for (let iter = 0; iter < 40; iter++) {
+          if (tMaxX < tMaxY) {
+            gx += stepX;
+            tMaxX += tDeltaX;
+          } else {
+            gy += stepY;
+            tMaxY += tDeltaY;
+          }
+          if (gx === endGx && gy === endGy) return true;
+          if (gx < 0 || gy < 0 || gx >= MAP_SIZE || gy >= MAP_SIZE) return false;
+          if (currentMaze[gy][gx] > 0) return false;
+        }
+        return true;
       }
 
       function findNextStepBFS(startX, startY, goalX, goalY) {
@@ -4048,7 +4100,7 @@
       }
 
       function reloadWeapon() {
-        if (!gameRunning) return;
+        if (!gameRunning || player.health <= 0) return;
         const w = WEAPONS[selectedWeaponIdx];
         if (!w || w.isMelee) return;
         const now = performance.now();
@@ -4074,7 +4126,7 @@
 
       // --- #13 PORTLOVCHI GRANATA (HE GRENADE) VA #30 TUTUN GRANATASI (SMOKE) ---
       function throwGrenade(kind) {
-        if (!gameRunning) return;
+        if (!gameRunning || player.health <= 0) return;
         const nowG = performance.now();
         if (nowG - (player._lastGrenadeThrowAt || 0) < 650) return;
         if (kind === 'he') {
@@ -4103,9 +4155,14 @@
         if (isWall(gx0, gy0)) {
           gx0 = player.x + Math.cos(player.angle) * 0.36;
           gy0 = player.y + Math.sin(player.angle) * 0.36;
+          if (isWall(gx0, gy0)) {
+            gx0 = player.x;
+            gy0 = player.y;
+          }
         }
         const gvx = Math.cos(player.angle) * 6.4;
         const gvy = Math.sin(player.angle) * 6.4;
+        if (activeGrenades.length >= 12) activeGrenades.shift();
         activeGrenades.push({
           kind: kind,
           x: gx0,
@@ -4133,7 +4190,7 @@
 
       // --- #1, #2, #3, #4, #8, #11, #15: CS OTISH VA BALLISTIKA MEXANIKASI ---
       function fireWeapon() {
-        if (!gameRunning) return;
+        if (!gameRunning || player.health <= 0) return;
         const now = performance.now();
         if (player.respawnFireLockUntil && now < player.respawnFireLockUntil) return;
         completeReloadIfReady(now);
@@ -4171,13 +4228,16 @@
         player.recoilPitch = Math.min(0.16, (player.recoilPitch || 0) + (selectedWeaponIdx === 2 ? 0.036 : (selectedWeaponIdx === 1 ? 0.026 : 0.020)));
         player.pumpStage = selectedWeaponIdx === 2 ? 14 : 6;
         player.muzzleFlash = w.isMelee ? 0 : 3;
+        player._muzzleFlashNew = !w.isMelee;
         player.muzzleAngle = Math.floor(Math.random() * 360);
         player.muzzleScale = +(0.82 + Math.random() * 0.48).toFixed(2);
         // 2-OPTIMIZATSIYA: Persistent Muzzle Light - sahnadan remove qilmasdan faqat intensity va position yangilanadi
         if (!w.isMelee && window._persistentMuzzleLight) {
           window._persistentMuzzleLight.position.set(player.x, 1.04, player.y);
           window._persistentMuzzleLight.intensity = 2.2;
-          setTimeout(() => {
+          if (window._muzzleLightTimer) clearTimeout(window._muzzleLightTimer);
+          window._muzzleLightTimer = setTimeout(() => {
+            window._muzzleLightTimer = null;
             if (window._persistentMuzzleLight) window._persistentMuzzleLight.intensity = 0;
           }, 55);
         }
@@ -4188,6 +4248,7 @@
         if (!w.isMelee) {
           playSound('shell_drop');
           // #11, #22 O'ng tomonga aylanib otilib chiquvchi jez gilza!
+          if (ejectedShells.length >= 24) ejectedShells.shift();
           ejectedShells.push({
             screenX: doomCanvas.width * 0.64,
             screenY: doomCanvas.height * 0.76,
@@ -4214,6 +4275,7 @@
         const devPitch = w.isMelee ? 0 : (Math.random() - 0.5) * shotSpread * 0.55;
         const shotYaw = baseYaw + devYaw;
         const shotPitch = basePitch + devPitch;
+        const tanShotPitch = Math.tan(shotPitch);
 
         let bestEnemy = null;
         let bestEnemyDist = 999;
@@ -4226,20 +4288,21 @@
         const headHalfW = isShotgun ? 0.13 : 0.105;
         const legHalfW  = isShotgun ? 0.26 : 0.20;
 
-        combatants.forEach(c => {
-          if (!c.alive || c.dyingProgress > 0) return;
+        for (let ci = 0; ci < combatants.length; ci++) {
+          const c = combatants[ci];
+          if (!c.alive || c.dyingProgress > 0) continue;
           const dx = c.x - player.x;
           const dy = c.y - player.y;
           const dist = Math.hypot(dx, dy);
-          if (w.isMelee && dist > 1.85) return;
+          if (w.isMelee && dist > 1.85) continue;
 
           let angleErr = Math.atan2(dy, dx) - shotYaw;
           while (angleErr < -Math.PI) angleErr += Math.PI * 2;
           while (angleErr > Math.PI) angleErr -= Math.PI * 2;
-          if (Math.abs(angleErr) > Math.PI * 0.45) return;
+          if (Math.abs(angleErr) > Math.PI * 0.45) continue;
 
           const lateralErr = Math.abs(Math.sin(angleErr)) * dist;
-          const hitY = eyeY + Math.tan(shotPitch) * dist;
+          const hitY = eyeY + tanShotPitch * dist;
 
           let hitZone = null;
           if (hitY >= 1.15 && hitY <= 1.34 && lateralErr <= headHalfW) {
@@ -4249,7 +4312,7 @@
           } else if (hitY >= -0.05 && hitY < 0.34 && lateralErr <= legHalfW) {
             hitZone = 'leg';
           }
-          if (!hitZone) return;
+          if (!hitZone) continue;
 
           const vis = checkVisibilityAndWallbang(player.x, player.y, c.x, c.y);
           if (vis.clear || (!w.isMelee && vis.wallbang)) {
@@ -4262,9 +4325,10 @@
               bestEnemyZone = hitZone;
             }
           }
-        });
+        }
 
         if (!w.isMelee) {
+          if (bulletSparks.length >= 16) bulletSparks.shift();
           bulletSparks.push({
             angle: shotYaw,
             spreadY: (Math.random() - 0.5) * (player.adsZoom ? 8 : 22),
@@ -4307,9 +4371,16 @@
           }
           playSound('hit');
 
-          const ch = document.getElementById('crosshair');
-          ch.classList.add('scale-125');
-          setTimeout(() => ch.classList.remove('scale-125'), 90);
+          if (!window._crosshairEl) window._crosshairEl = document.getElementById('crosshair');
+          const ch = window._crosshairEl;
+          if (ch) {
+            ch.classList.add('scale-125');
+            if (window._crosshairPulseTimer) clearTimeout(window._crosshairPulseTimer);
+            window._crosshairPulseTimer = setTimeout(() => {
+              window._crosshairPulseTimer = null;
+              ch.classList.remove('scale-125');
+            }, 90);
+          }
 
           if (isMpMatch && window.DIGI_MP) {
             window.DIGI_MP.sendShoot(bestEnemy.id, dmg, isHeadshotHit, bestEnemyWallbang);
@@ -4371,7 +4442,7 @@
               const rx = player.x + cosY * rd;
               const ry = player.y + sinY * rd;
               if (isWall(rx, ry)) {
-                const wallY = Math.max(0.15, Math.min(1.65, eyeY + Math.tan(shotPitch) * rd));
+                const wallY = Math.max(0.15, Math.min(1.65, eyeY + tanShotPitch * rd));
                 spawn3DWallSpark(rx, wallY, ry);
                 break;
               }
@@ -4879,8 +4950,8 @@
           }
           g.vz -= 9.8 * dt;
           g.z += g.vz * dt;
-          if (g.z > 1.82) {
-            g.z = 1.82;
+          if (g.z > 1.74) {
+            g.z = 1.74;
             g.vz = -Math.abs(g.vz) * 0.35;
           }
           const gx = g.x + g.vx * dt;
@@ -4941,10 +5012,12 @@
               } else if (distToPlayer < 6.5) {
                 showCsEventBanner('💥 DUSHMAN GRANATASI PORTLADI!');
               }
-              combatants.forEach(c => {
-                if (!c.alive || c.dyingProgress > 0 || c.team === ownerTeam) return;
+              for (let ci = 0; ci < combatants.length; ci++) {
+                const c = combatants[ci];
+                if (!c.alive || c.dyingProgress > 0 || c.team === ownerTeam) continue;
                 const d = Math.hypot(c.x - g.x, c.y - g.y);
                 if (d < 3.8) {
+                  if (!hasLineOfSight(g.x, g.y, c.x, c.y)) continue;
                   const dmg = Math.round(110 * (1 - d / 4.2));
                   c.health -= dmg;
                   c.hitFlash = 8;
@@ -4968,11 +5041,11 @@
                     checkMatchWinCondition();
                   }
                 }
-              });
+              }
 
               if (ownerTeam !== player.team && now >= player.spawnShieldUntil) {
                 const dp = distToPlayer;
-                if (dp < 3.5 && (dp < 1.45 || hasLineOfSight(g.x, g.y, player.x, player.y))) {
+                if (dp < 3.5 && hasLineOfSight(g.x, g.y, player.x, player.y)) {
                   const dmg = Math.round(76 * (1 - dp / 3.8));
                   if (player.armor > 0) {
                     const absorb = Math.min(player.armor, Math.ceil(dmg * 0.45));
@@ -7586,7 +7659,7 @@
           if (threeScene.fog.density !== targetFogD) threeScene.fog.density = targetFogD;
 
           // #1: Kamera balandligi (camY = 1.04m) + O'q yeganda (hitShake) va o'q uzganda (shotShake) realistik silkinish!
-          if (player.shotShake > 0.01) player.shotShake *= 0.76;
+          if (player.shotShake > 0.01) player.shotShake *= Math.pow(0.76, dt60);
           else player.shotShake = 0;
           const hitAmt = (player.hitShake || 0) * 0.038;
           const shotAmt = (player.shotShake || 0) * 0.022;
@@ -8477,7 +8550,7 @@
 
 
         // 4. Birinchi shaxs (FPS) Ikki Qo'l va 3D Qurol Animatsiyasi (Harbiy qo'lqop, yeng, tebranish, ADS Zoom, Recoil va Reload!)
-        drawFirstPersonWeapon(w, h);
+        drawFirstPersonWeapon(w, h, nowMs, dt60);
       }
 
       let _lastFpsWeaponFilter = '';
@@ -8489,21 +8562,23 @@
       let _reloadRingTextEl = null;
       let _lastReloadShown = false;
       let _lastReloadText = '';
+      let _lastReloadDash = '';
 
-      function drawFirstPersonWeapon(w, h) {
-        const now = performance.now();
+      function drawFirstPersonWeapon(w, h, nowArg, dt60Arg) {
+        const now = (typeof nowArg === 'number') ? nowArg : performance.now();
+        const dt60 = (typeof dt60Arg === 'number' && dt60Arg > 0) ? dt60Arg : 1.0;
         completeReloadIfReady(now);
 
         // Otish qaytishi (recoil) va stvol silkinishining silliq so'nishi (Decay)
-        if (player.weaponRecoil > 0.05) player.weaponRecoil *= 0.76;
+        const recoilDecay = Math.pow(0.76, dt60);
+        if (player.weaponRecoil > 0.05) player.weaponRecoil *= recoilDecay;
         else player.weaponRecoil = 0;
-        if (player.recoilSide && Math.abs(player.recoilSide) > 0.05) player.recoilSide *= 0.76;
+        if (player.recoilSide && Math.abs(player.recoilSide) > 0.05) player.recoilSide *= recoilDecay;
         else player.recoilSide = 0;
-        if (player.pumpStage > 0) player.pumpStage = Math.max(0, player.pumpStage - 1);
+        if (player.pumpStage > 0) player.pumpStage = Math.max(0, player.pumpStage - dt60);
 
         if (!fpsWeaponOverlay) return;
 
-        const wObj = WEAPONS[selectedWeaponIdx] || WEAPONS[0];
         const isReloading = player.isReloadPending && now < player.reloadingUntil && player.reloadDuration > 0;
         let reloadX = 0, reloadY = 0, reloadRot = 0;
 
@@ -8522,7 +8597,11 @@
             _reloadRingWrapEl.style.opacity = '1';
           }
           if (_reloadRingArcEl) {
-            _reloadRingArcEl.style.strokeDashoffset = (113.1 * (1.0 - prog)).toFixed(1);
+            const nextDash = (113.1 * (1.0 - prog)).toFixed(1);
+            if (nextDash !== _lastReloadDash) {
+              _lastReloadDash = nextDash;
+              _reloadRingArcEl.style.strokeDashoffset = nextDash;
+            }
           }
           if (_reloadRingTextEl) {
             const nextTxt = (remainMs / 1000).toFixed(1) + 's';
@@ -8605,7 +8684,8 @@
         if (fpsMuzzleGlow) {
           const showMuzzle = player.muzzleFlash > 0;
           if (showMuzzle) {
-            if (player.muzzleFlash >= 3) {
+            if (player._muzzleFlashNew || player.muzzleFlash >= 3) {
+              player._muzzleFlashNew = false;
               const angle = player.muzzleAngle || 0;
               const scale = +(0.82 + ((player.muzzleScale || 1.0) - 0.82) * 0.7).toFixed(2);
               const mTrans = `translate3d(-50%, -50%, 0px) rotate(${angle}deg) scale(${scale})`;
@@ -8614,7 +8694,7 @@
                 fpsMuzzleGlow.style.transform = mTrans;
               }
             }
-            player.muzzleFlash--;
+            player.muzzleFlash = Math.max(0, player.muzzleFlash - dt60);
           }
           if (showMuzzle !== _lastFpsMuzzleShown) {
             _lastFpsMuzzleShown = showMuzzle;
