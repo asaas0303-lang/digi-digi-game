@@ -470,6 +470,25 @@ function checkZeroBreakageAndFps(html) {
     details.push('weekly-champion.js da _weeklyChampInFlight yo\'q yoki inline onerror saqlanib qolgan');
   }
 
+  // 10-Modul qoidalari (HTML tag-pair, fetch timeout, reyting poyga, 3D sandiq vis/taymerlar)
+  if (!/\bdigiFetchWithTimeout\b/.test(html) || !/\bsafeLobbyImgUrl\b/.test(html) ||
+      !/\b_rtReqSeq\b/.test(html) || !/\bcancelBonusSpinTimers\b/.test(html) ||
+      !/\b_digiCaseVisBound\b/.test(html)) {
+    failed = true;
+    details.push('index.html da 10-modul himoyalari topilmadi');
+  }
+  const caseLoopIdx = html.indexOf('function renderCase3DLoop()');
+  const caseLoopEnd = caseLoopIdx >= 0
+    ? html.indexOf('requestAnimationFrame(renderCase3DLoop);', caseLoopIdx)
+    : -1;
+  const caseLoopBody = (caseLoopIdx >= 0 && caseLoopEnd > caseLoopIdx)
+    ? html.slice(caseLoopIdx, caseLoopEnd)
+    : '';
+  if (!caseLoopBody || /getComputedStyle\(\s*modal\s*\)/.test(caseLoopBody)) {
+    failed = true;
+    details.push('renderCase3DLoop ichida getComputedStyle(modal) qolib ketgan');
+  }
+
   return {
     name: '4. 60 FPS va Zero-Breakage Qoidalari',
     status: failed ? 'FAIL' : 'PASS',
@@ -477,7 +496,7 @@ function checkZeroBreakageAndFps(html) {
       ? `${details.length} ta qoidabuzarlik`
       : [
           `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0,`,
-          `PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4/5/6/7/8/9A/9B: OK`
+          `PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4/5/6/7/8/9A/9B/10: OK`
         ].join(' '),
     details
   };
@@ -579,43 +598,21 @@ async function checkStylelint(html) {
   };
 }
 
-function isBaselineHtmlHintIssue(msg) {
-  return Boolean(
-    msg &&
-    msg.rule &&
-    msg.rule.id === 'tag-pair' &&
-    String(msg.raw || '').trim() === '</div>' &&
-    msg.line >= 2020 &&
-    msg.line <= 2045
-  );
-}
-
 function checkHtmlHint(html) {
   const { HTMLHint } = require('htmlhint');
   const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, '.htmlhintrc'), 'utf8'));
   const messages = HTMLHint.verify(html, cfg) || [];
-
-  let baselineUsed = 0;
-  const failDetails = [];
-  const warnDetails = [];
-
-  for (const m of messages) {
+  const failDetails = messages.map(m => {
     const ruleId = (m.rule && m.rule.id) || 'htmlhint';
-    const desc = `index.html:${m.line || 0}:${m.col || 0} [${ruleId}] ${m.message}`;
-    if (baselineUsed === 0 && isBaselineHtmlHintIssue(m)) {
-      baselineUsed++;
-      warnDetails.push(`${desc} (avvaldan mavjud baseline ogohlantirish)`);
-    } else {
-      failDetails.push(desc);
-    }
-  }
+    return `index.html:${m.line || 0}:${m.col || 0} [${ruleId}] ${m.message}`;
+  });
 
-  const status = failDetails.length > 0 ? 'FAIL' : (warnDetails.length > 0 ? 'WARN' : 'PASS');
+  const status = failDetails.length > 0 ? 'FAIL' : 'PASS';
   return {
     name: '7. HTMLHint Tekshiruvi',
     status,
-    summary: `${failDetails.length} ta yangi xato, ${warnDetails.length} ta baseline warning`,
-    details: [...failDetails, ...warnDetails].slice(0, 30)
+    summary: `${failDetails.length} ta xato, 0 ta warning`,
+    details: failDetails.slice(0, 30)
   };
 }
 

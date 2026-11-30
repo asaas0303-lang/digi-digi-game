@@ -1998,7 +1998,6 @@
                 </div>
               </div>
               </div>
-            </div>
 
             <!-- 3D Oltin Ochish Tugmasi -->
             <button id="btnSpinSlotMachine" type="button" class="w-full ios-btn-gold text-[12.5px] py-3 px-5 flex items-center justify-center gap-2 shrink-0">
@@ -3332,7 +3331,7 @@
           if (!_activeFriendMsgTargetPid) return;
           btnSendFriendMsg.disabled = true;
           try {
-            const res = await fetch('/api/tg/friend-message', {
+            const res = await digiFetchWithTimeout('/api/tg/friend-message', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -3340,7 +3339,7 @@
                 toId: _activeFriendMsgTargetPid,
                 text: text
               })
-            });
+            }, 7000);
             const data = await res.json();
             if (data && data.ok) {
               const modal = document.getElementById('modalFriendMsg');
@@ -10028,6 +10027,9 @@
         }
 
         document.getElementById('modalOnline').classList.add('hidden');
+        const bonusMp = document.getElementById('modalBonus');
+        if (bonusMp) bonusMp.classList.add('hidden');
+        if (typeof cancelBonusSpinTimers === 'function') cancelBonusSpinTimers();
         window._isTourMpMatch = Boolean(snap && snap.isTournament);
         window._tourOvertimeAnnounced = false;
         document.getElementById('lobbyView').classList.add('hidden');
@@ -10372,6 +10374,9 @@
         initAudio();
         isMpMatch = false;
         document.getElementById('modalOnline').classList.add('hidden');
+        const bonusMp = document.getElementById('modalBonus');
+        if (bonusMp) bonusMp.classList.add('hidden');
+        if (typeof cancelBonusSpinTimers === 'function') cancelBonusSpinTimers();
         document.getElementById('lobbyView').classList.add('hidden');
         const gvMp = document.getElementById('gameView');
         if (gvMp) gvMp.classList.remove('hidden', 'digi-match-ended');
@@ -11159,6 +11164,7 @@
         `;
       }
 
+      let _rtReqSeq = 0;
       async function renderRatingLeaderboard(forceFetch = false) {
         updatePersonalRatingStatsUI();
         initRatingModalInteractions();
@@ -11170,11 +11176,15 @@
         const box = document.getElementById('ratingLeaderboardBox');
         if (!box) return;
 
+        const reqSeq = ++_rtReqSeq;
         try {
           const myId = getActiveMyId();
-          const url = `/api/tg/leaderboard?myId=${encodeURIComponent(myId)}&period=${encodeURIComponent(rtActivePeriod)}&category=${encodeURIComponent(rtActiveCategory)}`;
-          const res = await fetch(url);
+          const url = `/api/tg/leaderboard?myId=${encodeURIComponent(myId)}` +
+            `&period=${encodeURIComponent(rtActivePeriod)}&category=${encodeURIComponent(rtActiveCategory)}`;
+          const res = await digiFetchWithTimeout(url, null, 7000);
+          if (reqSeq !== _rtReqSeq) return;
           const data = await res.json();
+          if (reqSeq !== _rtReqSeq) return;
           if (!data || !data.ok) throw new Error((data && data.error) || 'Xatolik');
 
           renderMvpCard('rtWeeklyMvpCard', '⚡ Hafta Chempioni', data.weeklyMvp, false);
@@ -11211,7 +11221,12 @@
               const selfRowCls = p.isSelf ? 'ios-rt-self-row' : '';
               const presBadge = p.prestige ? `<span class="text-[9.5px] font-bold text-amber-300 ml-1">👑 ${p.prestige}</span>` : '';
               const topGiftsIcons = (Array.isArray(p.topGifts) && p.topGifts.length > 0)
-                ? p.topGifts.map(g => `<img src="/img/gifts/${g.id || g.giftId}.webp?v=20261124_3" class="w-3.5 h-3.5 object-contain inline-block shrink-0 drop-shadow ml-0.5" title="${escapeFhHtml(g.name || '')}" />`).join('')
+                ? p.topGifts.map(g => {
+                  const gid = encodeURIComponent(g.id || g.giftId || '');
+                  return `<img src="/img/gifts/${gid}.webp?v=20261124_3" ` +
+                    `class="w-3.5 h-3.5 object-contain inline-block shrink-0 drop-shadow ml-0.5" ` +
+                    `title="${escapeFhHtml(g.name || '')}" />`;
+                }).join('')
                 : '';
 
               let metricHtml = '';
@@ -11257,6 +11272,7 @@
             }
           }
         } catch (err) {
+          if (reqSeq !== _rtReqSeq) return;
           box.innerHTML = `<div class="py-8 text-center text-[11px] text-rose-400">Reytingni yuklab bo'lmadi: ${escapeFhHtml(err.message)}</div>`;
         }
       }
@@ -11383,6 +11399,28 @@
         return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
       }
 
+      function safeLobbyImgUrl(raw) {
+        const u = String(raw || '').trim();
+        if (!u || /[<>"'\s]/.test(u)) return '';
+        return (/^https?:\/\//i.test(u) || u.startsWith('/')) ? u : '';
+      }
+
+      function digiFetchWithTimeout(url, options, timeoutMs) {
+        const ms = timeoutMs || 7000;
+        const opts = options ? Object.assign({}, options) : {};
+        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+          opts.signal = AbortSignal.timeout(ms);
+          return fetch(url, opts);
+        }
+        if (typeof AbortController !== 'undefined') {
+          const ctrl = new AbortController();
+          const tId = setTimeout(() => ctrl.abort(), ms);
+          opts.signal = ctrl.signal;
+          return fetch(url, opts).finally(() => clearTimeout(tId));
+        }
+        return fetch(url, opts);
+      }
+
       let _activeFriendMsgTargetPid = null;
       function openFriendMsgModal(targetPid, displayName) {
         _activeFriendMsgTargetPid = targetPid;
@@ -11502,8 +11540,9 @@
           ? '<span class="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#30D158] ring-2 ring-[#0b1326] shadow-[0_0_8px_rgba(48,209,88,0.9)]" title="Online"></span>'
           : '';
 
-        if (photoUrl) {
-          const escUrl = escapeFhHtml(photoUrl);
+        const cleanUrl = safeLobbyImgUrl(photoUrl);
+        if (cleanUrl) {
+          const escUrl = escapeFhHtml(cleanUrl);
           return `<div class="relative w-8 h-8 shrink-0 ${ringCls}">`
             + `<img src="${escUrl}" class="w-full h-full rounded-full object-cover" onerror="this.onerror=null;this.classList.add('hidden');if(this.nextElementSibling)this.nextElementSibling.classList.remove('hidden');" />`
             + `<div class="hidden w-full h-full rounded-full bg-gradient-to-br from-[#0A84FF] to-[#5E5CE6] text-white text-[11px] font-bold flex items-center justify-center select-none">P</div>`
@@ -11710,7 +11749,7 @@
         try {
           const myId = getActiveMyId();
           const url = '/api/tg/directory?myId=' + encodeURIComponent(myId) + (searchQuery ? '&q=' + encodeURIComponent(searchQuery) : '');
-          const res = await fetch(url);
+          const res = await digiFetchWithTimeout(url, null, 7000);
           if (!res.ok) return;
           const data = await res.json();
           if (data && data.ok) {
@@ -11765,11 +11804,11 @@
             } else if (action === 'add') {
               try {
                 btn.disabled = true;
-                const res = await fetch('/api/tg/friend-request', {
+                const res = await digiFetchWithTimeout('/api/tg/friend-request', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ fromId: myId, fromName: myName, fromElo: myElo, toId: pid })
-                });
+                }, 7000);
                 const d = await res.json();
                 if (d && d.ok) {
                   if (typeof showToast === 'function') {
@@ -11789,11 +11828,11 @@
             } else if (action === 'accept') {
               try {
                 btn.disabled = true;
-                const res = await fetch('/api/tg/friend-respond', {
+                const res = await digiFetchWithTimeout('/api/tg/friend-respond', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ myId, senderId: pid, action: 'accept' })
-                });
+                }, 7000);
                 const d = await res.json();
                 if (d && d.ok) {
                   if (typeof showToast === 'function') showToast("Do'stlik qabul qilindi!", '✅');
@@ -11832,11 +11871,11 @@
             } else if (action === 'accept' || action === 'reject') {
               try {
                 btn.disabled = true;
-                const res = await fetch('/api/tg/friend-respond', {
+                const res = await digiFetchWithTimeout('/api/tg/friend-respond', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ myId, senderId: pid, action })
-                });
+                }, 7000);
                 const d = await res.json();
                 if (d && d.ok) {
                   if (typeof showToast === 'function') {
@@ -11852,11 +11891,11 @@
             } else if (action === 'remove') {
               try {
                 btn.disabled = true;
-                const res = await fetch('/api/tg/friend-remove', {
+                const res = await digiFetchWithTimeout('/api/tg/friend-remove', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ myId, targetId: pid })
-                });
+                }, 7000);
                 const d = await res.json();
                 if (d && d.ok) {
                   if (typeof showToast === 'function') showToast("Do'stlik ro'yxatidan o'chirildi", '🗑️');
@@ -12013,11 +12052,11 @@
               btn.disabled = true;
               const myId = getActiveMyId();
               try {
-                const res = await fetch("/api/tg/friend-respond", {
+                const res = await digiFetchWithTimeout("/api/tg/friend-respond", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({ myId, senderId: pid, action })
-                });
+                }, 7000);
                 const d = await res.json();
                 if (d && d.ok) {
                   if (action === "accept") {
@@ -12161,11 +12200,11 @@
           const myElo = (typeof userStats !== 'undefined' && userStats.elo) ? userStats.elo : 1000;
           try {
             btnFhAddByIdEl.disabled = true;
-            const res = await fetch('/api/tg/friend-request', {
+            const res = await digiFetchWithTimeout('/api/tg/friend-request', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ fromId: myId, fromName: myName, fromElo: myElo, toId: rawTarget })
-            });
+            }, 7000);
             const data = await res.json();
             if (data && data.ok) {
               fhAddByIdInputEl.value = '';
@@ -12208,7 +12247,8 @@
 
       // Har 30 soniyada faqat jang bormayotganda yangilash
       setInterval(() => {
-        if (!gameRunning && typeof fetchFriendsDirectory === 'function') {
+        if (document.hidden || gameRunning) return;
+        if (typeof fetchFriendsDirectory === 'function') {
           const hubModal = document.getElementById('modalFriendsHub');
           const isHubOpen = hubModal && !hubModal.classList.contains('hidden');
           const searchInput = document.getElementById('fhSearchInput');
@@ -12258,7 +12298,12 @@
         if (m && !m._boundBackdrop) {
           m._boundBackdrop = true;
           m.addEventListener('click', (e) => {
-            if (e.target === m) m.classList.add('hidden');
+            if (e.target === m) {
+              m.classList.add('hidden');
+              if (id === 'modalBonus' && typeof cancelBonusSpinTimers === 'function') {
+                cancelBonusSpinTimers();
+              }
+            }
           });
         }
       });
@@ -12858,8 +12903,9 @@
 
       function renderCase3DLoop() {
         const modal = document.getElementById('modalBonus');
-        // 60 FPS QAT'IY HIMOYASI: Jang paytida yoki Bonus oynasi yopiq bo'lganda 0% CPU/GPU yuki!
-        if (gameRunning || !modal || modal.classList.contains('hidden') || getComputedStyle(modal).display === 'none') {
+        // 60 FPS QAT'IY HIMOYASI: Jang paytida, hidden yoki Bonus oynasi yopiq bo'lganda 0% CPU/GPU yuki!
+        if (document.hidden || gameRunning || !modal ||
+            modal.classList.contains('hidden') || modal.style.display === 'none') {
           caseAnimFrameId = null;
           return;
         }
@@ -12965,12 +13011,25 @@
             });
           }
 
-          // 3-OPTIMIZATSIYA: Faqat #modalBonus ochiq turgandagina render qilinadi
-          if (modal && !modal.classList.contains('hidden') && getComputedStyle(modal).display !== 'none') {
+          // 3-OPTIMIZATSIYA: Faqat #modalBonus ochiq va sahifa ko'rinib turgandagina render qilinadi
+          if (!document.hidden && modal &&
+              !modal.classList.contains('hidden') && modal.style.display !== 'none') {
             caseThreeRenderer.render(caseThreeScene, caseThreeCamera);
           }
         }
         caseAnimFrameId = requestAnimationFrame(renderCase3DLoop);
+      }
+
+      if (!window._digiCaseVisBound) {
+        window._digiCaseVisBound = true;
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden || gameRunning) return;
+          const m = document.getElementById('modalBonus');
+          const open = m && !m.classList.contains('hidden') && m.style.display !== 'none';
+          if (open && !caseAnimFrameId) {
+            caseAnimFrameId = requestAnimationFrame(renderCase3DLoop);
+          }
+        });
       }
 
       function populateCaseRouletteStrip(winningItem) {
@@ -13029,7 +13088,7 @@
 
       function refreshBonusPoolStatus() {
         const myId = typeof getActiveMyId === 'function' ? getActiveMyId() : '';
-        fetch('/api/tg/bonus/status?playerId=' + encodeURIComponent(myId))
+        digiFetchWithTimeout('/api/tg/bonus/status?playerId=' + encodeURIComponent(myId), null, 7000)
           .then(r => r.json())
           .then(d => {
             if (d && d.ok) {
@@ -13065,12 +13124,14 @@
       document.getElementById('btnQuickBonusPlus').addEventListener('click', openBonusModal);
       document.getElementById('btnCloseBonusModal').addEventListener('click', () => {
         document.getElementById('modalBonus').classList.add('hidden');
+        cancelBonusSpinTimers();
       });
 
       const btnBonusWonCollec = document.getElementById('btnBonusWonOpenCollection');
       if (btnBonusWonCollec) {
         btnBonusWonCollec.addEventListener('click', () => {
           document.getElementById('modalBonus').classList.add('hidden');
+          cancelBonusSpinTimers();
           if (typeof window.openPlayerCollectionModal === 'function') {
             window.openPlayerCollectionModal();
           }
@@ -13085,8 +13146,53 @@
       }
 
       let spinningSlot = false;
+      let _caseShakeTimer = null;
+      let _caseBurstTimer = null;
+      let _caseSpinSeq = 0;
+      let _pendingCaseSpinResult = null;
+
+      function applySpinResultToStats(sr) {
+        if (!sr || sr._statsApplied) return;
+        sr._statsApplied = true;
+        if (sr.userStats) {
+          if (typeof sr.userStats.coins === 'number') userStats.coins = sr.userStats.coins;
+          if (typeof sr.userStats.gems === 'number') userStats.gems = sr.userStats.gems;
+          if (typeof sr.userStats.prestige === 'number') userStats.prestige = sr.userStats.prestige;
+          if (Array.isArray(sr.userStats.gifts)) userStats.gifts = sr.userStats.gifts;
+          if (sr.userStats.giftSummary) userStats.giftSummary = sr.userStats.giftSummary;
+        }
+        saveUserData();
+        updateMainMenuWidgets();
+        if (typeof onDigiGiftsUpdated === 'function') onDigiGiftsUpdated();
+        if (sr.monthlyPool && typeof sr.monthlyPool.remaining === 'number') {
+          updateBonusMonthlyPoolPill(sr.monthlyPool.remaining, sr.monthlyPool.maxGifts || 5);
+        } else {
+          refreshBonusPoolStatus();
+        }
+        const cLblEl = document.getElementById('caseModalCoinsLabel');
+        if (cLblEl) cLblEl.textContent = userStats.coins.toLocaleString('en-US');
+      }
+
+      function cancelBonusSpinTimers() {
+        _caseSpinSeq++;
+        if (_caseShakeTimer) { clearTimeout(_caseShakeTimer); _caseShakeTimer = null; }
+        if (_caseBurstTimer) { clearTimeout(_caseBurstTimer); _caseBurstTimer = null; }
+        if (_pendingCaseSpinResult) {
+          applySpinResultToStats(_pendingCaseSpinResult);
+          _pendingCaseSpinResult = null;
+        }
+        spinningSlot = false;
+        const sb = document.getElementById('btnSpinSlotMachine');
+        if (sb) {
+          sb.disabled = false;
+          sb.textContent = '🔑 OLTIN SANDIQNI OCHISH (BEPUL)';
+        }
+      }
+
       document.getElementById('btnSpinSlotMachine').addEventListener('click', async () => {
         if (spinningSlot) return;
+        spinningSlot = true;
+        const seq = ++_caseSpinSeq;
 
         const resTxt = document.getElementById('slotResultText');
         const track = document.getElementById('csCaseRouletteTrack');
@@ -13104,14 +13210,15 @@
 
         let spinResult;
         try {
-          const res = await fetch('/api/tg/bonus/spin', {
+          const res = await digiFetchWithTimeout('/api/tg/bonus/spin', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ playerId: myId })
-          });
+          }, 7000);
           spinResult = await res.json();
         } catch (err) {
           console.error('Spin API error:', err);
+          spinningSlot = false;
           if (spinBtn) {
             spinBtn.disabled = false;
             spinBtn.textContent = '🔑 OLTIN SANDIQNI OCHISH (BEPUL)';
@@ -13121,6 +13228,7 @@
         }
 
         if (!spinResult || !spinResult.ok) {
+          spinningSlot = false;
           if (spinBtn) {
             spinBtn.disabled = false;
             spinBtn.textContent = '🔑 OLTIN SANDIQNI OCHISH (BEPUL)';
@@ -13130,7 +13238,12 @@
           return;
         }
 
-        spinningSlot = true;
+        if (seq !== _caseSpinSeq || gameRunning) {
+          applySpinResultToStats(spinResult);
+          return;
+        }
+
+        _pendingCaseSpinResult = spinResult;
         if (spinBtn) spinBtn.textContent = '⏳ RULETKA AYLANMOQDA...';
 
         let winningItem;
@@ -13169,8 +13282,10 @@
           });
         });
 
-        // 2-BOSQICH (4.25s -> 5.40s): Ruletka sovrin ustida to'xtadi! Sandiq biroz kutib, "yorilib ketay deb" kuchli silkinadi!
-        setTimeout(() => {
+        // 2-BOSQICH (4.25s -> 5.40s): Ruletka sovrin ustida to'xtadi! Sandiq silkinadi
+        _caseShakeTimer = setTimeout(() => {
+          _caseShakeTimer = null;
+          if (seq !== _caseSpinSeq || gameRunning) return;
           caseState = 'shaking_chest';
           caseStateStart = performance.now();
           if (spinBtn) spinBtn.textContent = '💥 SANDIQ OCHILMOQDA...';
@@ -13178,26 +13293,20 @@
         }, 4250);
 
         // 3-BOSQICH (5.40s): Sandiq ochiladi
-        setTimeout(() => {
+        _caseBurstTimer = setTimeout(() => {
+          _caseBurstTimer = null;
+          if (seq !== _caseSpinSeq || gameRunning) {
+            if (_pendingCaseSpinResult === spinResult) {
+              applySpinResultToStats(spinResult);
+              _pendingCaseSpinResult = null;
+            }
+            return;
+          }
+          _pendingCaseSpinResult = null;
           caseState = 'burst_open';
           caseStateStart = performance.now();
 
-          // Serverning rasmiy d.userStats (haqiqiy uid bilan!) bilan yangilash:
-          if (spinResult.userStats) {
-            if (typeof spinResult.userStats.coins === 'number') userStats.coins = spinResult.userStats.coins;
-            if (typeof spinResult.userStats.gems === 'number') userStats.gems = spinResult.userStats.gems;
-            if (typeof spinResult.userStats.prestige === 'number') userStats.prestige = spinResult.userStats.prestige;
-            if (Array.isArray(spinResult.userStats.gifts)) userStats.gifts = spinResult.userStats.gifts;
-            if (spinResult.userStats.giftSummary) userStats.giftSummary = spinResult.userStats.giftSummary;
-          }
-          saveUserData();
-          updateMainMenuWidgets();
-          if (typeof onDigiGiftsUpdated === 'function') onDigiGiftsUpdated();
-          if (spinResult.monthlyPool && typeof spinResult.monthlyPool.remaining === 'number') {
-            updateBonusMonthlyPoolPill(spinResult.monthlyPool.remaining, spinResult.monthlyPool.maxGifts || 5);
-          } else {
-            refreshBonusPoolStatus();
-          }
+          applySpinResultToStats(spinResult);
 
           if (spinResult.outcomeType === 'gift') {
             // SOVG'A YUTILDI: $ pul QO'SHMA va $ toast CHIQARMA!
@@ -13212,9 +13321,12 @@
             const giftData = spinResult.gift || winningItem;
             const glowColor = giftData.glow || winningItem.color || '#f59e0b';
             if (giftAuraEl) {
-              giftAuraEl.style.background = `radial-gradient(circle at 50% 46%, ${glowColor}55 0%, rgba(14,165,233,0.12) 45%, transparent 76%)`;
+              const gBg = `radial-gradient(circle at 50% 46%, ${glowColor}55 0%, ` +
+                `rgba(14,165,233,0.12) 45%, transparent 76%)`;
+              giftAuraEl.style.background = gBg;
             }
-            if (giftImgEl) giftImgEl.src = `/img/gifts/${giftData.id || giftData.giftId}.webp?v=20261124_7`;
+            const gImgId = encodeURIComponent(giftData.id || giftData.giftId || '');
+            if (giftImgEl) giftImgEl.src = `/img/gifts/${gImgId}.webp?v=20261124_7`;
             if (giftTitleEl) giftTitleEl.textContent = giftData.name || giftData.title;
             if (giftPresEl) giftPresEl.textContent = `👑 +${(giftData.prestige || 0).toLocaleString('en-US')} Obro'`;
             if (wonOverlay) wonOverlay.classList.remove('hidden');
