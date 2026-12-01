@@ -489,6 +489,30 @@ function checkZeroBreakageAndFps(html) {
     details.push('renderCase3DLoop ichida getComputedStyle(modal) qolib ketgan');
   }
 
+  // 11-Modul qoidalari (statik allowlist, webhook secret, rate-limit, timeout, Uzum sniper himoyasi)
+  if (/express\.static\(\s*__dirname\s*\)/.test(srvCode)) {
+    failed = true;
+    details.push('server.js da xavfli express.static(__dirname) qayta ochilgan');
+  }
+  if (!/\bTG_WEBHOOK_SECRET\b/.test(srvCode) || !/\bisValidSecretHeader\b/.test(srvCode) ||
+      !/\bapiRateLimit\b/.test(srvCode) || !/\bTG_API_TIMEOUT\b/.test(srvCode) ||
+      !/\bINVALID_JSON\b/.test(srvCode) || !/X-Content-Type-Options/.test(srvCode)) {
+    failed = true;
+    details.push('server.js da 11-modul xavfsizlik qoidalari to\'liq emas');
+  }
+  const uzumCode = readCode('uzum_sniper_service.js');
+  if (!/\bflushProductsAtomic\b/.test(uzumCode) || !/\bescUzumHtml\b/.test(uzumCode) ||
+      !/\bUZUM_TIMEOUT\b/.test(uzumCode) ||
+      !/callback_query[\s\S]{0,600}UZUM_ADMIN_ID/.test(uzumCode)) {
+    failed = true;
+    details.push('uzum_sniper_service.js da 11-modul himoyalari to\'liq emas');
+  }
+  const tokenRe = /\b\d{8,12}:[A-Za-z0-9_-]{30,}\b/;
+  if (tokenRe.test(srvCode) || tokenRe.test(uzumCode)) {
+    failed = true;
+    details.push('Ochiq bot tokeni topildi: server.js yoki uzum_sniper_service.js');
+  }
+
   return {
     name: '4. 60 FPS va Zero-Breakage Qoidalari',
     status: failed ? 'FAIL' : 'PASS',
@@ -496,7 +520,7 @@ function checkZeroBreakageAndFps(html) {
       ? `${details.length} ta qoidabuzarlik`
       : [
           `Qator: ${lines.length}, Base64: 3/3, Diff>380: 0, Blur: 0,`,
-          `PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4/5/6/7/8/9A/9B/10: OK`
+          `PointLight: ${pointLightCount}, Shadow: 0, Mod1/2/3/4/5/6/7/8/9A/9B/10/11: OK`
         ].join(' '),
     details
   };

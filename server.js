@@ -26,8 +26,61 @@ app.get("/api/tg/ping", (req, res) => {
 });
 const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000; // 7 kun (1 hafta)
 
-const BOT_TOKEN = process.env.BOT_TOKEN || "9299427859:AAHPfHEA_Ze5r_ulGYaAprh3Gp7-EznE3Zs";
+const BOT_TOKEN = (process.env.BOT_TOKEN || "").trim();
 const APP_URL = "https://digi-digi.livops.app";
+
+const TG_WEBHOOK_SECRET = (process.env.TG_WEBHOOK_SECRET || "").trim() ||
+  (BOT_TOKEN ? crypto.createHash("sha256").update(
+    BOT_TOKEN + ":digi_wh_v1").digest("hex").slice(0, 48) : "");
+
+function isValidSecretHeader(gotRaw, expected) {
+  const got = String(gotRaw || "");
+  if (!got || !expected || got.length !== expected.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(got, "utf8"), Buffer.from(expected, "utf8"));
+  } catch (_) {
+    return false;
+  }
+}
+
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  next();
+});
+
+const apiRateBuckets = new Map();
+function apiRateLimit(maxReq, windowMs) {
+  return (req, res, next) => {
+    const fwd = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+    const ip = fwd || (req.socket && req.socket.remoteAddress) || "unknown";
+    const key = req.path + "|" + ip;
+    const now = Date.now();
+    if (apiRateBuckets.size > 2000) {
+      for (const [k, v] of apiRateBuckets.entries()) {
+        if (!v || now >= v.resetAt) apiRateBuckets.delete(k);
+      }
+      if (apiRateBuckets.size > 2000) apiRateBuckets.clear();
+    }
+    let b = apiRateBuckets.get(key);
+    if (!b || now >= b.resetAt) {
+      b = { count: 1, resetAt: now + windowMs };
+      apiRateBuckets.set(key, b);
+      return next();
+    }
+    b.count += 1;
+    if (b.count > maxReq) {
+      return res.status(429).json({ ok: false, error: "RATE_LIMITED" });
+    }
+    return next();
+  };
+}
+const SENSITIVE_RL_PATHS = [
+  "/api/tg/sync", "/api/tg/friend-request", "/api/tg/friend-respond",
+  "/api/tg/friend-message", "/api/tg/gifts/buy", "/api/tg/gifts/transfer",
+  "/api/tg/bonus/spin", "/api/tour/register", "/api/tour/payout", "/api/mp/create"
+];
+app.use(SENSITIVE_RL_PATHS, apiRateLimit(60, 60000));
 
 app.use(express.json({ limit: "2mb" }));
 app.use("/api/", (req, res, next) => {
@@ -135,8 +188,16 @@ app.use((req, res, next) => {
   return req.method === "HEAD" ? res.end() : res.end(entry.raw);
 });
 
-app.use(express.static(path.join(__dirname, "public")));
-app.use(express.static(__dirname));
+app.use(express.static(path.join(__dirname, "public"), { dotfiles: "ignore" }));
+app.use("/img", express.static(path.join(__dirname, "img"), { dotfiles: "ignore" }));
+const ROOT_PUBLIC_IMAGES = new Set(["/lobby_bg_landscape.jpg", "/match_end_bg.jpg"]);
+app.get(["/lobby_bg_landscape.jpg", "/match_end_bg.jpg"], (req, res, next) => {
+  if (!ROOT_PUBLIC_IMAGES.has(req.path)) return next();
+  const fp = path.join(__dirname, req.path.slice(1));
+  if (!fs.existsSync(fp)) return next();
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  return res.sendFile(fp);
+});
 
 // Doimiy JSON Baza (data/players_db.json)
 const DATA_DIR = path.join(__dirname, "data");
@@ -174,6 +235,7 @@ function loadDb() {
 }
 
 let tourEngine = null;
+let uzumSniper = null;
 let _saveTimer = null;
 let _dbWriteInFlight = false;
 let _dbWritePending = false;
@@ -221,6 +283,10 @@ function flushDbSyncOnExit() {
   }
   if (typeof tourEngine !== "undefined" && tourEngine && typeof tourEngine.flushSync === "function") {
     tourEngine.flushSync();
+  }
+  if (typeof uzumSniper !== "undefined" && uzumSniper) {
+    if (typeof uzumSniper.flushSync === "function") uzumSniper.flushSync();
+    if (typeof uzumSniper.stop === "function") uzumSniper.stop();
   }
 }
 
@@ -668,12 +734,14 @@ function updatePlayerPeriodStats(player, prevNorm, nextNorm) {
 
 // Telegram Native HTTPS Helper
 function tgApiCall(method, payload) {
+  if (!BOT_TOKEN) return Promise.resolve('{"ok":false,"error":"NO_BOT_TOKEN"}');
   return new Promise((resolve, reject) => {
     const data = JSON.stringify(payload);
     const req = https.request({
       hostname: "api.telegram.org",
       path: `/bot${BOT_TOKEN}/${method}`,
       method: "POST",
+      timeout: 10000,
       headers: {
         "Content-Type": "application/json",
         "Content-Length": Buffer.byteLength(data)
@@ -682,6 +750,9 @@ function tgApiCall(method, payload) {
       let body = "";
       res.on("data", chunk => body += chunk);
       res.on("end", () => resolve(body));
+    });
+    req.on("timeout", () => {
+      req.destroy(new Error("TG_API_TIMEOUT"));
     });
     req.on("error", reject);
     req.write(data);
@@ -2265,6 +2336,10 @@ app.post("/api/tg/friend-message", async (req, res) => {
 
 // 6) Telegram Bot Webhook (/api/tg/webhook)
 app.post("/api/tg/webhook", async (req, res) => {
+  const whHeader = req.headers["x-telegram-bot-api-secret-token"];
+  if (!TG_WEBHOOK_SECRET || !isValidSecretHeader(whHeader, TG_WEBHOOK_SECRET)) {
+    return res.status(403).json({ ok: false, error: "FORBIDDEN_WEBHOOK" });
+  }
   try {
     const update = req.body || {};
     const msg = update.message;
@@ -2356,7 +2431,7 @@ app.post("/api/tg/webhook", async (req, res) => {
 // Uzum Market Price Tracker & Auto-Buy Sniper xizmati (To'liq mustaqil modul)
 try {
   const { initUzumSniper } = require("./uzum_sniper_service");
-  initUzumSniper(app, DATA_DIR);
+  uzumSniper = initUzumSniper(app, DATA_DIR);
 } catch (uzumErr) {
   console.error("[UzumSniper] Init error:", uzumErr);
 }
@@ -2381,22 +2456,39 @@ try {
   console.error("[Tournament] Init error:", tourErr);
 }
 
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  if (err.type === "entity.parse.failed" || err instanceof SyntaxError) {
+    return res.status(400).json({ ok: false, error: "INVALID_JSON" });
+  }
+  console.error("[Express] Unhandled route error:", err.message || err);
+  if (res.headersSent) return next(err);
+  return res.status(500).json({ ok: false, error: "INTERNAL_ERROR" });
+});
+
+process.on("unhandledRejection", (reason) => {
+  const msg = reason && reason.message ? reason.message : reason;
+  console.error("[Process] Unhandled rejection:", msg);
+});
+
 const httpServer = app.listen(PORT, async () => {
   console.log(`DIGI DIGI Server running on port ${PORT}`);
   warmHotAssetCache();
 
-  try {
-    const webhookRes = await tgApiCall("setWebhook", {
-      url: `${APP_URL}/api/tg/webhook`
-    });
-    console.log("Telegram setWebhook result:", webhookRes);
-
-    const menuRes = await tgApiCall("setChatMenuButton", {
-      menu_button: { type: "default" }
-    });
-    console.log("Telegram setChatMenuButton (default) result:", menuRes);
-  } catch (err) {
-    console.error("Telegram init error:", err.message);
+  if (BOT_TOKEN) {
+    try {
+      const webhookRes = await tgApiCall("setWebhook", {
+        url: `${APP_URL}/api/tg/webhook`,
+        secret_token: TG_WEBHOOK_SECRET
+      });
+      console.log("Telegram setWebhook result:", webhookRes);
+      const menuRes = await tgApiCall("setChatMenuButton", {
+        menu_button: { type: "default" }
+      });
+      console.log("Telegram setChatMenuButton result:", menuRes);
+    } catch (err) {
+      console.error("Telegram init error:", err.message);
+    }
   }
 });
 

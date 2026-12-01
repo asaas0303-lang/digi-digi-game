@@ -6,15 +6,41 @@
 const https = require("https");
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 
-const UZUM_BOT_TOKEN = process.env.UZUM_BOT_TOKEN || "9186228288:AAE_SN0-681pVz_ntYjFYzoGB3_u56h1N8U";
+function escUzumHtml(str) {
+  return String(str == null ? "" : str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+const UZUM_WEBHOOK_SECRET = process.env.UZUM_WEBHOOK_SECRET || "";
+
+function isValidUzumSecret(gotRaw, expected) {
+  const got = String(gotRaw || "");
+  if (!got || !expected || got.length !== expected.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(got, "utf8"), Buffer.from(expected, "utf8"));
+  } catch (_) {
+    return false;
+  }
+}
+
+const UZUM_BOT_TOKEN = (process.env.UZUM_BOT_TOKEN || "").trim();
 const UZUM_ADMIN_ID = parseInt(process.env.UZUM_ADMIN_ID || "5155194813", 10);
 const APP_URL = process.env.APP_URL || "https://digi-digi.livops.app";
 
 // Ma'lumotlar saqlanadigan joy (/app/data yoki ./data)
 let DATA_DIR = path.join(__dirname, "data");
 let PRODUCTS_FILE = path.join(DATA_DIR, "uzum_products.json");
+let PRODUCTS_TMP_FILE = path.join(DATA_DIR, "uzum_products.json.tmp");
 let AUTH_FILE = path.join(DATA_DIR, "uzum_auth.json");
+let _prodSaveTimer = null;
+let _prodWriteInFlight = false;
+let _prodWritePending = false;
 
 // Foydalanuvchi holatlari (FSM)
 const userStates = new Map();
@@ -35,14 +61,49 @@ function loadProducts() {
   }
 }
 
-function saveProducts() {
+async function flushProductsAtomic() {
+  if (_prodWriteInFlight) {
+    _prodWritePending = true;
+    return;
+  }
+  _prodWriteInFlight = true;
   try {
+    await fs.promises.mkdir(DATA_DIR, { recursive: true });
+    const json = JSON.stringify(productsDb, null, 2);
+    await fs.promises.writeFile(PRODUCTS_TMP_FILE, json, "utf8");
+    await fs.promises.rename(PRODUCTS_TMP_FILE, PRODUCTS_FILE);
+  } catch (e) {
+    console.error("[UzumSniper] DB atomic save error:", e.message);
+  } finally {
+    _prodWriteInFlight = false;
+    if (_prodWritePending) {
+      _prodWritePending = false;
+      flushProductsAtomic();
+    }
+  }
+}
+
+function saveProducts() {
+  if (_prodSaveTimer) clearTimeout(_prodSaveTimer);
+  _prodSaveTimer = setTimeout(() => {
+    _prodSaveTimer = null;
+    flushProductsAtomic();
+  }, 300);
+}
+
+function flushProductsSyncOnExit() {
+  try {
+    if (_prodSaveTimer) {
+      clearTimeout(_prodSaveTimer);
+      _prodSaveTimer = null;
+    }
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    fs.writeFileSync(PRODUCTS_FILE, JSON.stringify(productsDb, null, 2), "utf8");
+    fs.writeFileSync(PRODUCTS_TMP_FILE, JSON.stringify(productsDb, null, 2), "utf8");
+    fs.renameSync(PRODUCTS_TMP_FILE, PRODUCTS_FILE);
   } catch (e) {
-    console.error("[UzumSniper] DB save error:", e.message);
+    console.error("[UzumSniper] DB exit flush error:", e.message);
   }
 }
 
@@ -59,6 +120,7 @@ function loadAuthData() {
 
 // Telegram API Helper
 function uzumTgCall(method, payload) {
+  if (!UZUM_BOT_TOKEN) return Promise.resolve({ ok: false, error: "NO_UZUM_BOT_TOKEN" });
   return new Promise((resolve) => {
     const data = JSON.stringify(payload);
     const req = https.request(
@@ -66,6 +128,7 @@ function uzumTgCall(method, payload) {
         hostname: "api.telegram.org",
         path: `/bot${UZUM_BOT_TOKEN}/${method}`,
         method: "POST",
+        timeout: 10000,
         headers: {
           "Content-Type": "application/json",
           "Content-Length": Buffer.byteLength(data),
@@ -83,6 +146,10 @@ function uzumTgCall(method, payload) {
         });
       }
     );
+    req.on("timeout", () => {
+      req.destroy();
+      resolve({ ok: false, error: "TG_TIMEOUT" });
+    });
     req.on("error", (err) => {
       console.error(`[UzumSniper] TG ${method} error:`, err.message);
       resolve({ ok: false, error: err.message });
@@ -231,13 +298,21 @@ async function executeAutoCheckout(product) {
         let body = "";
         res.on("data", (chunk) => (body += chunk));
         res.on("end", () => {
-          resolve({
-            success: true,
-            message: "Savatga muvaffaqiyatli qo'shildi va buyurtma tasdiqlandi!",
-          });
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            resolve({
+              success: true,
+              message: "Savatga muvaffaqiyatli qo'shildi va buyurtma tasdiqlandi!",
+            });
+          } else {
+            resolve({ success: false, error: "HTTP_" + res.statusCode });
+          }
         });
       });
 
+      req.on("timeout", () => {
+        req.destroy();
+        resolve({ success: false, error: "UZUM_TIMEOUT" });
+      });
       req.on("error", (err) => resolve({ success: false, error: err.message }));
       req.write(postData);
       req.end();
@@ -255,8 +330,10 @@ async function startMonitoringLoop() {
   console.log("[UzumSniper] Narx kuzatuvchisi fon rejimida ishga tushdi (Anti-Ban: 45-90s)...");
 
   while (monitorRunning) {
+    let hadActive = false;
     try {
       const activeProducts = productsDb.filter((p) => p.status === "ACTIVE");
+      hadActive = activeProducts.length > 0;
 
       for (const item of activeProducts) {
         if (!monitorRunning) break;
@@ -282,6 +359,7 @@ async function startMonitoringLoop() {
             );
 
             if (chosen.price <= item.targetPrice && chosen.available > 0) {
+              const safeItemTitle = escUzumHtml(item.title);
               if (item.mode === "MODE_A") {
                 const locked = acquireSafetyLock(item.id);
                 if (locked) {
@@ -289,7 +367,7 @@ async function startMonitoringLoop() {
                     chat_id: item.userId,
                     text:
                       `🎯 <b>SNIPER TRIGGER (Mode A)!</b>\n\n` +
-                      `📦 <b>${item.title}</b>\n` +
+                      `📦 <b>${safeItemTitle}</b>\n` +
                       `💰 Joriy narx: <b>${chosen.price.toLocaleString()} so'm</b> (Maqsad: ${item.targetPrice.toLocaleString()} so'm)\n` +
                       `📦 Omborda: <b>${chosen.available} ta</b>\n\n` +
                       `⚡ Avtomatik xarid boshlandi...`,
@@ -303,7 +381,7 @@ async function startMonitoringLoop() {
                       chat_id: item.userId,
                       text:
                         `✅ <b>XARID MUVAFFAQIYATLI YAKUNLANDI!</b>\n\n` +
-                        `📦 Tovar: <b>${item.title}</b>\n` +
+                        `📦 Tovar: <b>${safeItemTitle}</b>\n` +
                         `💵 Xarid narxi: <b>${chosen.price.toLocaleString()} so'm</b>\n` +
                         `🔒 Status: <b>COMPLETED</b> (Safety Lock faollashdi)`,
                       parse_mode: "HTML",
@@ -313,7 +391,7 @@ async function startMonitoringLoop() {
                     await uzumTgCall("sendMessage", {
                       chat_id: item.userId,
                       text:
-                        `⚠️ <b>Avto-xaridda xatolik yuz berdi:</b> ${result.error}\n` +
+                        `⚠️ <b>Avto-xaridda xatolik yuz berdi:</b> ${escUzumHtml(result.error)}\n` +
                         `🔒 Qayta xarid bo'lmasligi uchun kuzatuv to'xtatildi.`,
                       parse_mode: "HTML",
                     });
@@ -325,7 +403,7 @@ async function startMonitoringLoop() {
                   chat_id: item.userId,
                   text:
                     `🔔 <b>NARX TUSHDI (Mode B)!</b>\n\n` +
-                    `📦 <b>${item.title}</b>\n` +
+                    `📦 <b>${safeItemTitle}</b>\n` +
                     `💰 Yangi narx: <b>${chosen.price.toLocaleString()} so'm</b> (Maqsad: ${item.targetPrice.toLocaleString()} so'm)\n` +
                     `📦 Omborda qoldiq: <b>${chosen.available} ta</b>\n\n` +
                     `Darhol PVZga buyurtma berish uchun quyidagi tugmani bosing:`,
@@ -349,7 +427,8 @@ async function startMonitoringLoop() {
       console.error("[UzumSniper] Monitor loop error:", err.message);
     }
 
-    await new Promise((r) => setTimeout(r, 20000));
+    const idleWaitMs = hadActive ? 20000 : 60000;
+    await new Promise((r) => setTimeout(r, idleWaitMs));
   }
 }
 
@@ -370,8 +449,8 @@ async function sendAskPricePrompt(chatId, state, variant, title, photoUrl) {
   }
 
   const caption =
-    `📦 <b>${title}</b>\n` +
-    `🏷 <b>Tanlangan variant:</b> <code>${vName}</code>\n\n` +
+    `📦 <b>${escUzumHtml(title)}</b>\n` +
+    `🏷 <b>Tanlangan variant:</b> <code>${escUzumHtml(vName)}</code>\n\n` +
     `💵 Asl narxi: <s>${fPrice.toLocaleString()} so'm</s>\n` +
     `🔥 <b>Hozirgi aksiya narxi:</b> <b>${pPrice.toLocaleString()} so'm</b>${discountStr}\n` +
     `📊 Ombordagi qoldiq: <b>${avail} ta</b>\n\n` +
@@ -396,6 +475,12 @@ async function sendAskPricePrompt(chatId, state, variant, title, photoUrl) {
 
 // Telegram Webhook Handler (/api/uzum/webhook)
 async function handleUzumWebhook(req, res) {
+  if (UZUM_WEBHOOK_SECRET) {
+    const hdr = req.headers["x-telegram-bot-api-secret-token"];
+    if (!isValidUzumSecret(hdr, UZUM_WEBHOOK_SECRET)) {
+      return res.status(403).json({ ok: false, error: "FORBIDDEN_WEBHOOK" });
+    }
+  }
   res.status(200).json({ ok: true });
 
   try {
@@ -404,8 +489,16 @@ async function handleUzumWebhook(req, res) {
     // 1. Callback query
     if (update.callback_query) {
       const cq = update.callback_query;
+      const userId = cq.from && cq.from.id;
+      if (!userId || (UZUM_ADMIN_ID && userId !== UZUM_ADMIN_ID)) {
+        await uzumTgCall("answerCallbackQuery", {
+          callback_query_id: cq.id,
+          text: "Ruxsat yo'q",
+          show_alert: true,
+        });
+        return;
+      }
       const data = cq.data || "";
-      const userId = cq.from.id;
       const messageId = cq.message ? cq.message.message_id : null;
       const chatId = cq.message ? cq.message.chat.id : userId;
 
@@ -459,8 +552,8 @@ async function handleUzumWebhook(req, res) {
             message_id: messageId,
             text:
               `✅ <b>Tovar kuzatuvga qo'shildi! (ID: #${newId})</b>\n\n` +
-              `📦 Tovar: <b>${state.title}</b>\n` +
-              (variantName ? `🏷 Variant: <code>${variantName}</code>\n` : "") +
+              `📦 Tovar: <b>${escUzumHtml(state.title)}</b>\n` +
+              (variantName ? `🏷 Variant: <code>${escUzumHtml(variantName)}</code>\n` : "") +
               `🎯 Maqsadli narx: <b>${newProduct.targetPrice.toLocaleString()} so'm</b>\n` +
               `⚙️ Rejim: ${modeDesc}\n` +
               `⏱ Kuzatish oralig'i: <b>45–90 soniya (Anti-Ban)</b>`,
@@ -501,12 +594,13 @@ async function handleUzumWebhook(req, res) {
         }
 
         await uzumTgCall("answerCallbackQuery", { callback_query_id: cq.id, text: "⚡ Auto-Checkout boshlandi!" });
+        const safeBuyTitle = escUzumHtml(item.title);
         await uzumTgCall("editMessageText", {
           chat_id: chatId,
           message_id: messageId,
           text:
             `⚡ <b>1-Click Auto-Checkout bajarilmoqda...</b>\n` +
-            `📦 Tovar: <b>${item.title}</b>\n` +
+            `📦 Tovar: <b>${safeBuyTitle}</b>\n` +
             `Iltimos, kuting...`,
           parse_mode: "HTML",
         });
@@ -518,7 +612,7 @@ async function handleUzumWebhook(req, res) {
             chat_id: chatId,
             text:
               `✅ <b>1-CLICK XARID MUVAFFAQIYATLI YAKUNLANDI!</b>\n\n` +
-              `📦 Tovar: <b>${item.title}</b>\n` +
+              `📦 Tovar: <b>${safeBuyTitle}</b>\n` +
               `🔒 Status: <b>COMPLETED</b> (Safety Lock faollashdi)`,
             parse_mode: "HTML",
           });
@@ -526,7 +620,7 @@ async function handleUzumWebhook(req, res) {
           markStatus(prodId, "FAILED");
           await uzumTgCall("sendMessage", {
             chat_id: chatId,
-            text: `⚠️ <b>Xaridda xatolik:</b> ${res.error}`,
+            text: `⚠️ <b>Xaridda xatolik:</b> ${escUzumHtml(res.error)}`,
             parse_mode: "HTML",
           });
         }
@@ -765,6 +859,7 @@ function initUzumSniper(app, customDataDir) {
   console.log("[UzumSniper] Xizmat mustaqil rejimda (Webhook o'rnatilmagan).");
 
   console.log("[UzumSniper] Xizmat muvaffaqiyatli ishga tushirildi (/api/uzum/webhook).");
+  return { flushSync: flushProductsSyncOnExit, stop: () => { monitorRunning = false; } };
 }
 
 module.exports = {
